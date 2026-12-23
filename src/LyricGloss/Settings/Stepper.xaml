@@ -1,0 +1,97 @@
+<UserControl x:Class="LyricGloss.Settings.Stepper"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             FontSize="12.5">
+
+    <!-- UserControl 取不到 SettingsWindow 的 Window.Resources（StaticResource 在自己的
+         InitializeComponent 里就要解析，那时它还没挂进窗口），所以自己合并同一份 Theme.xaml。
+         原来这里抄了一份调色板（#E3E3E7 / #1A1A1C / #C8402C），改一处就得记得改两处。 -->
+    <UserControl.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="/LyricGloss;component/Settings/Theme.xaml" />
+            </ResourceDictionary.MergedDictionaries>
+
+            <!-- 中间那个数字框只要一个 PART_ContentHost，不要系统模板：Aero2 的 TextBox 模板禁用时
+                 把整个框压到 0.56，而 Stepper 多半放在设置行里，行禁用时自己已经压到 0.45 ——
+                 两层一乘只剩 0.25，「配色与字号」里的字号对白底 1.6:1，看不清。
+                 禁用的样子由外框（HoverFill 底、灰描边）与加减号（Faint）给。 -->
+            <Style x:Key="BareValueBox" TargetType="TextBox">
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="TextBox">
+                            <ScrollViewer x:Name="PART_ContentHost" Focusable="False" Background="{TemplateBinding Background}"
+                                          HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Hidden" />
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+
+            <Style x:Key="StepButton" TargetType="RepeatButton">
+                <Setter Property="Cursor" Value="Hand" />
+                <Setter Property="Focusable" Value="False" />
+                <Setter Property="Delay" Value="420" />
+                <Setter Property="Interval" Value="55" />
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="RepeatButton">
+                            <Border x:Name="Hit" Background="Transparent">
+                                <Path x:Name="Glyph" Data="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}}" Stretch="None"
+                                      Stroke="{StaticResource Secondary}" StrokeThickness="1.5" StrokeStartLineCap="Round"
+                                      StrokeEndLineCap="Round" HorizontalAlignment="Center"
+                                      VerticalAlignment="Center" />
+                            </Border>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsMouseOver" Value="True">
+                                    <Setter TargetName="Hit" Property="Background" Value="{StaticResource HoverFill}" />
+                                    <Setter TargetName="Glyph" Property="Stroke" Value="{StaticResource Vermilion}" />
+                                </Trigger>
+                                <Trigger Property="IsPressed" Value="True">
+                                    <Setter TargetName="Hit" Property="Background" Value="{StaticResource PressedFill}" />
+                                </Trigger>
+                                <Trigger Property="IsEnabled" Value="False">
+                                    <Setter TargetName="Glyph" Property="Stroke" Value="{StaticResource Faint}" />
+                                </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+        </ResourceDictionary>
+    </UserControl.Resources>
+
+    <!-- 高 32、圆角 8：与输入框、下拉同一档（原来 31 / 7，和旁边 34 高的输入框差一截）。 -->
+    <Border x:Name="Chrome" Height="{StaticResource Height.Control}" Background="{StaticResource Paper}"
+            BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="{StaticResource Radius.M}"
+            ClipToBounds="True">
+        <Grid>
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="30" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="30" />
+            </Grid.ColumnDefinitions>
+
+            <RepeatButton x:Name="MinusButton" Grid.Column="0" Style="{StaticResource StepButton}"
+                          Tag="M0,0 H9" />
+
+            <!-- 中间仍是真的可编辑文本框：加减号是捷径，精确值还得能直接敲。
+                 单位（Suffix）跟在数字后面、浅一档；整块中区都能点进去编辑，不只是那几个数字。 -->
+            <Grid x:Name="Center" Grid.Column="1" Background="Transparent" Cursor="IBeam">
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                    <TextBox x:Name="ValueBox" Style="{StaticResource BareValueBox}" Background="Transparent" BorderThickness="0" MinWidth="12"
+                             Padding="0" Foreground="{StaticResource Ink}" CaretBrush="{StaticResource Ink}"
+                             SelectionBrush="{StaticResource Vermilion}" FocusVisualStyle="{x:Null}"
+                             TextAlignment="Center" VerticalContentAlignment="Center"
+                             VerticalAlignment="Center" />
+                    <!-- 底边距把小一号的单位往上提，和数字落在同一条基线上（居中对齐的话它会比数字低 2.5px）。 -->
+                    <TextBlock x:Name="SuffixText" Margin="3,0,0,4" VerticalAlignment="Center"
+                               FontSize="{StaticResource Type.Small}" Foreground="{StaticResource Tertiary}"
+                               Visibility="Collapsed" />
+                </StackPanel>
+            </Grid>
+
+            <RepeatButton x:Name="PlusButton" Grid.Column="2" Style="{StaticResource StepButton}"
+                          Tag="M0,4.5 H9 M4.5,0 V9" />
+        </Grid>
+    </Border>
+</UserControl>

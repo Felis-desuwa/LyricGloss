@@ -1,0 +1,1200 @@
+<!--
+    设置窗口（以及 Stepper）共用的一整套外观：调色板、字号阶梯、圆角、控件模板。
+
+    为什么不放进 App.xaml：测试里没有 Application 实例（SettingsWindowTests 直接 new 窗口），
+    App 级资源在那里解析不到，StaticResource 会在运行时抛异常 —— 编译一路绿灯。
+    所以由用到它的窗口 / 控件各自合并：
+        <ResourceDictionary Source="/LyricGloss;component/Settings/Theme.xaml" />
+
+    两条写这个文件时必须守的规矩：
+    · StaticResource 不能向前引用 —— 被引用的键必须写在引用它的地方之前。
+      下面按「调色板 → 度量 → 文字 → 小部件 → 控件」排，就是为了让依赖只朝上指。
+    · 下面这些键是 code-behind 按名字 FindResource 取的硬契约，改名要同步改代码，
+      否则要等运行到那条路径才抛异常（状态卡那条是 async void，抛了直接崩应用）：
+        SettingsWindow.Brush：Ink / Vermilion / Tertiary / Muted / Green / Amber；样式 Keycap
+        Stepper.Theme：Paper / HoverFill / Line / LineStrong / Vermilion
+          （LineStrong 只在悬停时取、Vermilion 只在拿到焦点时取 —— 测试走不到这两条路径，
+           所以 SettingsWindowTests 里有一条逐个 FindResource 这张清单）
+      SettingRow 取 DetailsLink 用的是 TryFindResource，取不到只是链接没样式，不会崩。
+-->
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:sys="clr-namespace:System;assembly=mscorlib"
+                    xmlns:local="clr-namespace:LyricGloss.Settings">
+
+    <!-- ==================== 调色板 ====================
+         墨 / 朱 / 纸。朱红只表示三件事：开、选中、焦点。墨只给主按钮与正文。
+         对比度（WCAG，白底）：Ink 17.4 · Secondary 7.39 · Tertiary 5.06 · Vermilion 4.97 ·
+         Muted 3.43（只给图标与开关描边，非文字 3:1 够）· Faint 2.60（只给禁用态）。 -->
+    <SolidColorBrush x:Key="Ink"            Color="#1A1A1C" />
+    <SolidColorBrush x:Key="Vermilion"      Color="#C8402C" />
+    <SolidColorBrush x:Key="VermilionDeep"  Color="#A5331F" />
+    <SolidColorBrush x:Key="VermilionTint"  Color="#FCF3F1" />
+    <SolidColorBrush x:Key="Paper"          Color="#FFFFFF" />
+    <SolidColorBrush x:Key="Rail"           Color="#F5F5F7" />
+    <SolidColorBrush x:Key="Line"           Color="#E3E3E7" />
+    <SolidColorBrush x:Key="LineStrong"     Color="#C9C9CF" />
+    <SolidColorBrush x:Key="Hairline"       Color="#EDEDF0" />
+    <SolidColorBrush x:Key="Secondary"      Color="#55555C" />
+    <SolidColorBrush x:Key="Tertiary"       Color="#6E6E75" />
+    <SolidColorBrush x:Key="Muted"          Color="#8A8A91" />
+    <SolidColorBrush x:Key="Faint"          Color="#A0A0A6" />
+    <SolidColorBrush x:Key="Well"           Color="#FAFAFA" />
+    <SolidColorBrush x:Key="HoverFill"      Color="#F7F7F9" />
+    <SolidColorBrush x:Key="PressedFill"    Color="#EFEFF2" />
+    <SolidColorBrush x:Key="TrackFill"      Color="#F0F0F2" />
+    <SolidColorBrush x:Key="NavHover"       Color="#EBEBEE" />
+    <SolidColorBrush x:Key="ChipLine"       Color="#1A000000" />
+    <SolidColorBrush x:Key="Green"          Color="#2C9E5B" />
+    <SolidColorBrush x:Key="Amber"          Color="#C98A22" />
+    <SolidColorBrush x:Key="AmberTint"      Color="#FDF8EF" />
+
+    <!-- ==================== 度量 ====================
+         字号收成五档（原来 9 档，11 / 11.5 / 12 / 12.5 之间只差半像素，看不出层级只显得乱）；
+         圆角三档加胶囊；控件高两档。 -->
+    <sys:Double x:Key="Type.Title">20</sys:Double>
+    <sys:Double x:Key="Type.Body">13</sys:Double>
+    <sys:Double x:Key="Type.Text">12.5</sys:Double>
+    <sys:Double x:Key="Type.Caption">12</sys:Double>
+    <sys:Double x:Key="Type.Small">11.5</sys:Double>
+
+    <CornerRadius x:Key="Radius.S">6</CornerRadius>
+    <CornerRadius x:Key="Radius.M">8</CornerRadius>
+    <CornerRadius x:Key="Radius.L">12</CornerRadius>
+
+    <sys:Double x:Key="Height.Control">32</sys:Double>
+    <sys:Double x:Key="Height.Compact">28</sys:Double>
+
+    <BooleanToVisibilityConverter x:Key="BoolToVis" />
+
+    <!-- ==================== 焦点环 ====================
+         只在键盘焦点时出现（WPF 的 FocusVisualStyle 语义），鼠标点不会画。
+         外扩 3：画在控件自己的边框外面，不和选中态的朱红描边糊成一圈。 -->
+    <Style x:Key="FocusRing">
+        <Setter Property="Control.Template">
+            <Setter.Value>
+                <ControlTemplate>
+                    <Rectangle Margin="-3" RadiusX="10" RadiusY="10" SnapsToDevicePixels="True"
+                               Stroke="{StaticResource Vermilion}" StrokeThickness="2" />
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <Style x:Key="FocusRing.Pill">
+        <Setter Property="Control.Template">
+            <Setter.Value>
+                <ControlTemplate>
+                    <Rectangle Margin="-3" RadiusX="13" RadiusY="13" SnapsToDevicePixels="True"
+                               Stroke="{StaticResource Vermilion}" StrokeThickness="2" />
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- ==================== 文字 ==================== -->
+    <Style x:Key="PageTitle" TargetType="TextBlock">
+        <Setter Property="FontSize" Value="{StaticResource Type.Title}" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="Foreground" Value="{StaticResource Ink}" />
+    </Style>
+
+    <Style x:Key="PageSubtitle" TargetType="TextBlock">
+        <Setter Property="FontSize" Value="{StaticResource Type.Text}" />
+        <Setter Property="Foreground" Value="{StaticResource Tertiary}" />
+        <Setter Property="Margin" Value="0,4,0,0" />
+        <Setter Property="TextWrapping" Value="Wrap" />
+    </Style>
+
+    <!-- 分组标题比组内行标题**同级或更重**，不再是原来那种 11px 灰字压在 13.5px 粗体上面的倒挂。 -->
+    <Style x:Key="GroupHeader" TargetType="TextBlock">
+        <Setter Property="FontSize" Value="{StaticResource Type.Body}" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="Foreground" Value="{StaticResource Secondary}" />
+        <Setter Property="Margin" Value="2,24,0,8" />
+    </Style>
+
+    <Style x:Key="RowTitle" TargetType="TextBlock">
+        <Setter Property="FontSize" Value="{StaticResource Type.Body}" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="Foreground" Value="{StaticResource Ink}" />
+        <Setter Property="TextWrapping" Value="Wrap" />
+    </Style>
+
+    <Style x:Key="RowDescription" TargetType="TextBlock">
+        <Setter Property="FontSize" Value="{StaticResource Type.Caption}" />
+        <Setter Property="Foreground" Value="{StaticResource Tertiary}" />
+        <Setter Property="LineHeight" Value="18" />
+        <Setter Property="TextWrapping" Value="Wrap" />
+    </Style>
+
+    <Style x:Key="Hint" TargetType="TextBlock" BasedOn="{StaticResource RowDescription}" />
+
+    <Style x:Key="Body" TargetType="TextBlock">
+        <Setter Property="FontSize" Value="{StaticResource Type.Text}" />
+        <Setter Property="Foreground" Value="{StaticResource Secondary}" />
+        <Setter Property="LineHeight" Value="20" />
+        <Setter Property="TextWrapping" Value="Wrap" />
+    </Style>
+
+    <Style x:Key="CardTitle" TargetType="TextBlock">
+        <Setter Property="FontSize" Value="{StaticResource Type.Body}" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="Foreground" Value="{StaticResource Ink}" />
+    </Style>
+
+    <Style x:Key="CardSubtitle" TargetType="TextBlock">
+        <Setter Property="FontSize" Value="{StaticResource Type.Caption}" />
+        <Setter Property="Foreground" Value="{StaticResource Tertiary}" />
+        <Setter Property="Margin" Value="0,3,0,0" />
+        <Setter Property="TextWrapping" Value="Wrap" />
+    </Style>
+
+    <!-- 「详细」链接：接在说明文字末尾的一个小按钮。平时是次级灰，悬停变朱红。
+         不加下划线 —— 满页下划线比满页灰字还吵。 -->
+    <Style x:Key="DetailsLink" TargetType="Button">
+        <Setter Property="Cursor" Value="Hand" />
+        <Setter Property="Foreground" Value="{StaticResource Secondary}" />
+        <Setter Property="FontSize" Value="{StaticResource Type.Caption}" />
+        <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
+        <Setter Property="Margin" Value="2,0,0,0" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Button">
+                    <Border Background="Transparent">
+                        <ContentPresenter VerticalAlignment="Center" />
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter Property="Foreground" Value="{StaticResource Vermilion}" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- ==================== 卡片与分组 ====================
+         一组设置 = 一张白卡，行与行之间是缩进的细线（RowStack 负责，隐藏的行连线一起收掉）。
+         原来是一个开关一张卡、卡与卡叠出双线。 -->
+    <Style x:Key="Card" TargetType="Border">
+        <Setter Property="Background" Value="{StaticResource Paper}" />
+        <Setter Property="BorderBrush" Value="{StaticResource Line}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="CornerRadius" Value="{StaticResource Radius.L}" />
+        <Setter Property="SnapsToDevicePixels" Value="True" />
+    </Style>
+
+    <!-- 只读说明 / 输出区。原来灰底框身兼四职（说明、子设置容器、输出、统计），现在只剩输出与详细说明。 -->
+    <Style x:Key="WellBox" TargetType="Border">
+        <Setter Property="Background" Value="{StaticResource Well}" />
+        <Setter Property="BorderBrush" Value="{StaticResource Hairline}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="CornerRadius" Value="{StaticResource Radius.M}" />
+        <Setter Property="Padding" Value="12,10" />
+    </Style>
+
+    <!-- 琥珀提示条：要人读一眼再决定的东西（数据外流、「铁律」）。和灰底说明分开 —— 那是随便扫过去的补充。 -->
+    <Style x:Key="AmberBar" TargetType="Border">
+        <Setter Property="Background" Value="{StaticResource AmberTint}" />
+        <Setter Property="BorderBrush" Value="{StaticResource Amber}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="CornerRadius" Value="{StaticResource Radius.M}" />
+        <Setter Property="Padding" Value="12,10" />
+    </Style>
+
+    <!-- 模式提示条：「这一页的设置当前不生效」。刻意不用琥珀 —— 这不是警告，只是说明，也不把整页压灰。 -->
+    <Style x:Key="InfoBar" TargetType="Border">
+        <Setter Property="Background" Value="{StaticResource Rail}" />
+        <Setter Property="BorderBrush" Value="{StaticResource Line}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="CornerRadius" Value="{StaticResource Radius.M}" />
+        <Setter Property="Padding" Value="12,8,8,8" />
+    </Style>
+
+    <!-- 一个 ⓘ 图标。说明块、提示条共用。 -->
+    <Geometry x:Key="Glyph.Info">M7.5,1 A6.5,6.5 0 0 1 7.5,14 A6.5,6.5 0 0 1 7.5,1 Z M7.5,6.8 V11 M7.45,4.3 H7.55</Geometry>
+    <Geometry x:Key="Glyph.Warn">M7.5,1 A6.5,6.5 0 0 1 7.5,14 A6.5,6.5 0 0 1 7.5,1 Z M7.5,4 V8.6 M7.45,11 H7.55</Geometry>
+
+    <Style x:Key="GlyphPath" TargetType="Path">
+        <Setter Property="Width" Value="15" />
+        <Setter Property="Height" Value="15" />
+        <Setter Property="Stretch" Value="None" />
+        <Setter Property="StrokeThickness" Value="1.3" />
+        <Setter Property="StrokeStartLineCap" Value="Round" />
+        <Setter Property="StrokeEndLineCap" Value="Round" />
+        <Setter Property="StrokeLineJoin" Value="Round" />
+        <Setter Property="VerticalAlignment" Value="Top" />
+    </Style>
+
+    <!-- ==================== 设置行 ====================
+         标题 + 一行说明在左、控件在右；长说明折进「详细」（SettingRow 在代码里把链接接在说明末尾）。
+         Stacked：控件换到下一行铺满（输入框、下拉这类要宽度的）。
+         Title 为空：整行都给内容（预览、编辑器、结果区）。
+         分隔线画在每一行的顶上，由外层 RowStack 决定第一行不画。 -->
+    <Style TargetType="local:SettingRow">
+        <Setter Property="Focusable" Value="False" />
+        <Setter Property="IsTabStop" Value="False" />
+        <Setter Property="HorizontalContentAlignment" Value="Right" />
+        <Setter Property="Padding" Value="16,12" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="local:SettingRow">
+                    <Grid Background="Transparent">
+                        <Border x:Name="Divider" Height="1" VerticalAlignment="Top" Margin="16,0"
+                                Background="{StaticResource Hairline}" SnapsToDevicePixels="True" />
+                        <Grid Margin="{TemplateBinding Padding}" MinHeight="28">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                            </Grid.RowDefinitions>
+
+                            <StackPanel x:Name="PART_TextPart" Grid.Row="0" Grid.Column="0"
+                                        VerticalAlignment="Center" Margin="0,0,16,0" Background="Transparent">
+                                <TextBlock x:Name="TitleText" Style="{StaticResource RowTitle}"
+                                           Text="{TemplateBinding Title}" />
+                                <ContentPresenter x:Name="DescriptionElement" Margin="0,2,0,0"
+                                                  Content="{TemplateBinding Description}"
+                                                  TextElement.FontSize="{StaticResource Type.Caption}"
+                                                  TextElement.Foreground="{StaticResource Tertiary}"
+                                                  Visibility="Collapsed" />
+                                <TextBlock x:Name="PART_Description" Style="{StaticResource RowDescription}"
+                                           Margin="0,2,0,0" Visibility="Collapsed" />
+                            </StackPanel>
+
+                            <ContentPresenter x:Name="ContentHost" Grid.Row="0" Grid.Column="1"
+                                              VerticalAlignment="Center"
+                                              HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" />
+
+                            <!-- Note：常驻、整行铺开的一段说明（动态说明、路径这类），不折叠。 -->
+                            <ContentPresenter x:Name="NoteHost" Grid.Row="2" Grid.ColumnSpan="2" Margin="0,8,0,0"
+                                              Content="{TemplateBinding Note}"
+                                              TextElement.FontSize="{StaticResource Type.Caption}"
+                                              TextElement.Foreground="{StaticResource Tertiary}" />
+
+                            <Border x:Name="DetailsHost" Grid.Row="3" Grid.ColumnSpan="2" Margin="0,10,0,0"
+                                    Style="{StaticResource WellBox}" Visibility="Collapsed">
+                                <ContentPresenter Content="{TemplateBinding Details}"
+                                                  TextElement.FontSize="{StaticResource Type.Caption}"
+                                                  TextElement.Foreground="{StaticResource Secondary}">
+                                    <ContentPresenter.Resources>
+                                        <DataTemplate DataType="{x:Type sys:String}">
+                                            <TextBlock Text="{Binding}" TextWrapping="Wrap" LineHeight="19" />
+                                        </DataTemplate>
+                                    </ContentPresenter.Resources>
+                                </ContentPresenter>
+                            </Border>
+                        </Grid>
+                    </Grid>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="local:RowStack.ShowDivider" Value="False">
+                            <Setter TargetName="Divider" Property="Visibility" Value="Hidden" />
+                        </Trigger>
+                        <Trigger Property="Note" Value="{x:Null}">
+                            <Setter TargetName="NoteHost" Property="Visibility" Value="Collapsed" />
+                        </Trigger>
+                        <Trigger Property="IsDetailsOpen" Value="True">
+                            <Setter TargetName="DetailsHost" Property="Visibility" Value="Visible" />
+                        </Trigger>
+                        <Trigger Property="Stacked" Value="True">
+                            <Setter TargetName="PART_TextPart" Property="Grid.ColumnSpan" Value="2" />
+                            <Setter TargetName="PART_TextPart" Property="Margin" Value="0" />
+                            <Setter TargetName="ContentHost" Property="Grid.Row" Value="1" />
+                            <Setter TargetName="ContentHost" Property="Grid.Column" Value="0" />
+                            <Setter TargetName="ContentHost" Property="Grid.ColumnSpan" Value="2" />
+                            <Setter TargetName="ContentHost" Property="HorizontalAlignment" Value="Stretch" />
+                            <Setter TargetName="ContentHost" Property="Margin" Value="0,10,0,0" />
+                        </Trigger>
+                        <Trigger Property="Title" Value="{x:Null}">
+                            <Setter TargetName="PART_TextPart" Property="Visibility" Value="Collapsed" />
+                            <Setter TargetName="ContentHost" Property="Grid.Column" Value="0" />
+                            <Setter TargetName="ContentHost" Property="Grid.ColumnSpan" Value="2" />
+                            <Setter TargetName="ContentHost" Property="HorizontalAlignment" Value="Stretch" />
+                            <Setter TargetName="ContentHost" Property="Margin" Value="0" />
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter Property="Opacity" Value="0.45" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- ==================== 导航项 ====================
+         Tag 放图标几何（string → Geometry 要类型转换，所以用 Binding 而不是 TemplateBinding）。
+         NavBadge.Text 非空时在右边挂一个「● 使用中」：告诉人叠加层 / 歌词条哪一页此刻在生效。 -->
+    <Style x:Key="NavItem" TargetType="RadioButton">
+        <Setter Property="Foreground" Value="{StaticResource Secondary}" />
+        <Setter Property="FontSize" Value="{StaticResource Type.Body}" />
+        <Setter Property="Margin" Value="0,0,0,2" />
+        <Setter Property="Cursor" Value="Hand" />
+        <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="RadioButton">
+                    <Border x:Name="Chrome" CornerRadius="{StaticResource Radius.M}" Padding="10,8"
+                            Background="Transparent" BorderThickness="1" BorderBrush="Transparent">
+                        <DockPanel LastChildFill="True">
+                            <Canvas DockPanel.Dock="Left" Width="17" Height="17" Margin="0,0,10,0"
+                                    VerticalAlignment="Center">
+                                <Path x:Name="Icon"
+                                      Data="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}}"
+                                      Stroke="{StaticResource Muted}" StrokeThickness="1.4"
+                                      StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" />
+                            </Canvas>
+                            <StackPanel x:Name="Badge" DockPanel.Dock="Right" Orientation="Horizontal"
+                                        VerticalAlignment="Center" Margin="6,0,0,0">
+                                <Ellipse Width="5" Height="5" Fill="{StaticResource Vermilion}"
+                                         VerticalAlignment="Center" Margin="0,1,5,0" />
+                                <TextBlock FontSize="{StaticResource Type.Small}" FontWeight="Normal"
+                                           Foreground="{StaticResource Secondary}" VerticalAlignment="Center"
+                                           Text="{Binding (local:NavBadge.Text), RelativeSource={RelativeSource TemplatedParent}}" />
+                            </StackPanel>
+                            <ContentPresenter VerticalAlignment="Center" />
+                        </DockPanel>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="local:NavBadge.Text" Value="{x:Null}">
+                            <Setter TargetName="Badge" Property="Visibility" Value="Collapsed" />
+                        </Trigger>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Chrome" Property="Background" Value="{StaticResource NavHover}" />
+                        </Trigger>
+                        <Trigger Property="IsChecked" Value="True">
+                            <Setter TargetName="Chrome" Property="Background" Value="{StaticResource Paper}" />
+                            <Setter TargetName="Chrome" Property="BorderBrush" Value="{StaticResource ChipLine}" />
+                            <Setter TargetName="Icon" Property="Stroke" Value="{StaticResource Vermilion}" />
+                            <Setter Property="Foreground" Value="{StaticResource Ink}" />
+                            <Setter Property="FontWeight" Value="SemiBold" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- ==================== 滚动条 ====================
+         细条、没有箭头，悬停时加粗一点。隐式样式 —— 也会作用到下拉弹层与多行输入框里的滚动条，
+         那两处看过是好的。横向滚动条另给一份模板，否则 Orientation=Horizontal 的会被竖着画。 -->
+    <Style x:Key="ScrollPage" TargetType="RepeatButton">
+        <Setter Property="Focusable" Value="False" />
+        <Setter Property="IsTabStop" Value="False" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="RepeatButton">
+                    <Border Background="Transparent" />
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <Style x:Key="ScrollThumbV" TargetType="Thumb">
+        <Setter Property="Focusable" Value="False" />
+        <Setter Property="IsTabStop" Value="False" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Thumb">
+                    <Border x:Name="Bar" Width="4" CornerRadius="2" Background="#33000000"
+                            HorizontalAlignment="Center" />
+                    <ControlTemplate.Triggers>
+                        <DataTrigger Binding="{Binding IsMouseOver, RelativeSource={RelativeSource AncestorType=ScrollBar}}" Value="True">
+                            <Setter TargetName="Bar" Property="Width" Value="6" />
+                            <Setter TargetName="Bar" Property="CornerRadius" Value="3" />
+                            <Setter TargetName="Bar" Property="Background" Value="#55000000" />
+                        </DataTrigger>
+                        <Trigger Property="IsDragging" Value="True">
+                            <Setter TargetName="Bar" Property="Background" Value="#77000000" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <Style x:Key="ScrollThumbH" TargetType="Thumb">
+        <Setter Property="Focusable" Value="False" />
+        <Setter Property="IsTabStop" Value="False" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Thumb">
+                    <Border x:Name="Bar" Height="4" CornerRadius="2" Background="#33000000"
+                            VerticalAlignment="Center" />
+                    <ControlTemplate.Triggers>
+                        <DataTrigger Binding="{Binding IsMouseOver, RelativeSource={RelativeSource AncestorType=ScrollBar}}" Value="True">
+                            <Setter TargetName="Bar" Property="Height" Value="6" />
+                            <Setter TargetName="Bar" Property="CornerRadius" Value="3" />
+                            <Setter TargetName="Bar" Property="Background" Value="#55000000" />
+                        </DataTrigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <ControlTemplate x:Key="ScrollBarV" TargetType="ScrollBar">
+        <Grid Background="Transparent">
+            <Track x:Name="PART_Track" IsDirectionReversed="True">
+                <Track.DecreaseRepeatButton>
+                    <RepeatButton Style="{StaticResource ScrollPage}" Command="ScrollBar.PageUpCommand" />
+                </Track.DecreaseRepeatButton>
+                <Track.IncreaseRepeatButton>
+                    <RepeatButton Style="{StaticResource ScrollPage}" Command="ScrollBar.PageDownCommand" />
+                </Track.IncreaseRepeatButton>
+                <Track.Thumb>
+                    <Thumb Style="{StaticResource ScrollThumbV}" />
+                </Track.Thumb>
+            </Track>
+        </Grid>
+    </ControlTemplate>
+
+    <ControlTemplate x:Key="ScrollBarH" TargetType="ScrollBar">
+        <Grid Background="Transparent">
+            <Track x:Name="PART_Track" IsDirectionReversed="False">
+                <Track.DecreaseRepeatButton>
+                    <RepeatButton Style="{StaticResource ScrollPage}" Command="ScrollBar.PageLeftCommand" />
+                </Track.DecreaseRepeatButton>
+                <Track.IncreaseRepeatButton>
+                    <RepeatButton Style="{StaticResource ScrollPage}" Command="ScrollBar.PageRightCommand" />
+                </Track.IncreaseRepeatButton>
+                <Track.Thumb>
+                    <Thumb Style="{StaticResource ScrollThumbH}" />
+                </Track.Thumb>
+            </Track>
+        </Grid>
+    </ControlTemplate>
+
+    <Style TargetType="ScrollBar">
+        <Setter Property="Stylus.IsFlicksEnabled" Value="False" />
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="Width" Value="10" />
+        <Setter Property="MinWidth" Value="10" />
+        <Setter Property="Template" Value="{StaticResource ScrollBarV}" />
+        <Style.Triggers>
+            <Trigger Property="Orientation" Value="Horizontal">
+                <Setter Property="Width" Value="Auto" />
+                <Setter Property="MinWidth" Value="0" />
+                <Setter Property="Height" Value="10" />
+                <Setter Property="MinHeight" Value="10" />
+                <Setter Property="Template" Value="{StaticResource ScrollBarH}" />
+            </Trigger>
+        </Style.Triggers>
+    </Style>
+
+    <!-- 页面用的滚动容器：滚动条**叠在**内容上面、不占一列。
+         原来的系统滚动条 17px 宽，出现时整页重排 17px（打开提示词编辑器就会），
+         而各页右 Padding 又是 14 / 4 两种 —— 五个页面三条右缘。
+         现在内容的右边界由页面自己的 Margin（PageBody）给，滚动条落在那 32px 的沟里。
+         ScrollContentPresenter 不加 Margin：加了会把焦点环外扩的那 3px 裁掉。 -->
+    <Style x:Key="PageScroller" TargetType="ScrollViewer">
+        <Setter Property="VerticalScrollBarVisibility" Value="Auto" />
+        <Setter Property="HorizontalScrollBarVisibility" Value="Disabled" />
+        <Setter Property="Focusable" Value="False" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="ScrollViewer">
+                    <Grid Background="{TemplateBinding Background}">
+                        <ScrollContentPresenter x:Name="PART_ScrollContentPresenter"
+                                                CanContentScroll="{TemplateBinding CanContentScroll}" />
+                        <ScrollBar x:Name="PART_VerticalScrollBar" HorizontalAlignment="Right" Margin="0,2,8,6"
+                                   Orientation="Vertical" Cursor="Arrow"
+                                   Maximum="{TemplateBinding ScrollableHeight}"
+                                   ViewportSize="{TemplateBinding ViewportHeight}"
+                                   Value="{Binding VerticalOffset, Mode=OneWay, RelativeSource={RelativeSource TemplatedParent}}"
+                                   Visibility="{TemplateBinding ComputedVerticalScrollBarVisibility}" />
+                    </Grid>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- 每一页内容的外边距。左右都是 32，所有页面同一条右缘 —— SettingsWindowTests 有一条几何测试守着。 -->
+    <Thickness x:Key="PageGutter">32,0,32,28</Thickness>
+
+    <Style x:Key="PageBody" TargetType="StackPanel">
+        <Setter Property="Margin" Value="{StaticResource PageGutter}" />
+    </Style>
+
+    <!-- ==================== 输入框 ==================== -->
+    <Style x:Key="Field" TargetType="TextBox">
+        <Setter Property="Height" Value="{StaticResource Height.Control}" />
+        <Setter Property="Padding" Value="10,0" />
+        <Setter Property="FontSize" Value="{StaticResource Type.Text}" />
+        <Setter Property="Background" Value="{StaticResource Paper}" />
+        <Setter Property="BorderBrush" Value="{StaticResource Line}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="Foreground" Value="{StaticResource Ink}" />
+        <Setter Property="CaretBrush" Value="{StaticResource Ink}" />
+        <Setter Property="SelectionBrush" Value="{StaticResource Vermilion}" />
+        <Setter Property="VerticalContentAlignment" Value="Center" />
+        <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="TextBox">
+                    <Border x:Name="Chrome" Background="{TemplateBinding Background}"
+                            BorderBrush="{TemplateBinding BorderBrush}"
+                            BorderThickness="{TemplateBinding BorderThickness}"
+                            CornerRadius="{StaticResource Radius.M}">
+                        <ScrollViewer x:Name="PART_ContentHost"
+                                      VerticalAlignment="Center" Focusable="False"
+                                      HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Hidden" />
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Chrome" Property="BorderBrush" Value="{StaticResource LineStrong}" />
+                        </Trigger>
+                        <Trigger Property="IsKeyboardFocusWithin" Value="True">
+                            <Setter TargetName="Chrome" Property="BorderBrush" Value="{StaticResource Vermilion}" />
+                        </Trigger>
+                        <!-- 禁用时只换底色，字色不换成 Faint：会被禁用的单行框只在设置行里，
+                             而 SettingRow 禁用时整行已经压到 0.45 —— 再换 Faint 就是压两遍，
+                             「配色与字号」那几个值对白底只剩 1.5:1，而那一块说好了「值仍然看得见」。 -->
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter TargetName="Chrome" Property="Background" Value="{StaticResource HoverFill}" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- 只读、可选中的一行（日志路径）：看着像文字，但能拖选复制。 -->
+    <Style x:Key="SelectableText" TargetType="TextBox">
+        <Setter Property="IsReadOnly" Value="True" />
+        <Setter Property="IsReadOnlyCaretVisible" Value="False" />
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="BorderThickness" Value="0" />
+        <Setter Property="Padding" Value="0" />
+        <Setter Property="FontSize" Value="{StaticResource Type.Caption}" />
+        <Setter Property="Foreground" Value="{StaticResource Secondary}" />
+        <Setter Property="SelectionBrush" Value="{StaticResource Vermilion}" />
+        <Setter Property="TextWrapping" Value="Wrap" />
+        <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+        <!-- TextBox 的文字自带左右 2px 内距，往回收一点，才和上面那行说明左边对齐。 -->
+        <Setter Property="Margin" Value="-2,0,0,0" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="TextBox">
+                    <ScrollViewer x:Name="PART_ContentHost" Focusable="False"
+                                  HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Hidden" />
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- 多行输入框（系统提示词）。
+         不能直接套 Field：那一份是给单行框写的 —— 固定高度、内容垂直居中、
+         模板里的 ScrollViewer 还把两条滚动条都写死成 Hidden，
+         多行文本套上去只会看到一行、且怎么也滚不动。
+         这里 ScrollViewer 不居中，滚动条改成 TemplateBinding，控件上写的可见性才真的管用。 -->
+    <Style x:Key="Field.Multiline" TargetType="TextBox" BasedOn="{StaticResource Field}">
+        <Setter Property="Height" Value="220" />
+        <Setter Property="Padding" Value="10,8,4,8" />
+        <Setter Property="VerticalContentAlignment" Value="Top" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="TextBox">
+                    <Border x:Name="Chrome" Background="{TemplateBinding Background}"
+                            BorderBrush="{TemplateBinding BorderBrush}"
+                            BorderThickness="{TemplateBinding BorderThickness}"
+                            CornerRadius="{StaticResource Radius.M}">
+                        <ScrollViewer x:Name="PART_ContentHost" Focusable="False"
+                                      HorizontalScrollBarVisibility="{TemplateBinding HorizontalScrollBarVisibility}"
+                                      VerticalScrollBarVisibility="{TemplateBinding VerticalScrollBarVisibility}" />
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Chrome" Property="BorderBrush" Value="{StaticResource LineStrong}" />
+                        </Trigger>
+                        <Trigger Property="IsKeyboardFocusWithin" Value="True">
+                            <Setter TargetName="Chrome" Property="BorderBrush" Value="{StaticResource Vermilion}" />
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter TargetName="Chrome" Property="Background" Value="{StaticResource HoverFill}" />
+                            <Setter Property="Foreground" Value="{StaticResource Faint}" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <Style x:Key="FieldPassword" TargetType="PasswordBox">
+        <Setter Property="Height" Value="{StaticResource Height.Control}" />
+        <Setter Property="Padding" Value="10,0" />
+        <Setter Property="FontSize" Value="{StaticResource Type.Text}" />
+        <Setter Property="Background" Value="{StaticResource Paper}" />
+        <Setter Property="BorderBrush" Value="{StaticResource Line}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="Foreground" Value="{StaticResource Ink}" />
+        <Setter Property="CaretBrush" Value="{StaticResource Ink}" />
+        <Setter Property="SelectionBrush" Value="{StaticResource Vermilion}" />
+        <Setter Property="VerticalContentAlignment" Value="Center" />
+        <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="PasswordBox">
+                    <Border x:Name="Chrome" Background="{TemplateBinding Background}"
+                            BorderBrush="{TemplateBinding BorderBrush}"
+                            BorderThickness="{TemplateBinding BorderThickness}"
+                            CornerRadius="{StaticResource Radius.M}">
+                        <ScrollViewer x:Name="PART_ContentHost"
+                                      VerticalAlignment="Center" Focusable="False"
+                                      HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Hidden" />
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Chrome" Property="BorderBrush" Value="{StaticResource LineStrong}" />
+                        </Trigger>
+                        <Trigger Property="IsKeyboardFocusWithin" Value="True">
+                            <Setter TargetName="Chrome" Property="BorderBrush" Value="{StaticResource Vermilion}" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- 快捷键录制框：只读 TextBox，文字本身透明 —— 用户看到的是上面那层 keycap / 占位，
+         TextBox 只负责接焦点与按键。文字不能真的清空（Text 就是绑定值，写回配置靠它）。 -->
+    <Style x:Key="HotkeyField" TargetType="TextBox" BasedOn="{StaticResource Field}">
+        <Setter Property="Foreground" Value="Transparent" />
+        <Setter Property="SelectionBrush" Value="Transparent" />
+        <Setter Property="CaretBrush" Value="Transparent" />
+        <Setter Property="IsReadOnly" Value="True" />
+        <Setter Property="IsReadOnlyCaretVisible" Value="False" />
+        <Setter Property="IsUndoEnabled" Value="False" />
+        <Setter Property="Cursor" Value="Hand" />
+        <Setter Property="ContextMenu" Value="{x:Null}" />
+        <Setter Property="Width" Value="196" />
+    </Style>
+
+    <!-- 录制框上的覆盖层：录制中（盖住旧值）、未绑定（占位）两态才出现。
+         白底常驻：录制中要盖住下面的 keycap，未绑定时下面本来就是空的，两种情形看上去都对。
+         Margin=1 让它落在 1px 边框内侧，否则会把朱色的焦点边框糊掉一圈。 -->
+    <Style x:Key="HotkeyOverlay" TargetType="Border">
+        <Setter Property="Background" Value="{StaticResource Paper}" />
+        <Setter Property="CornerRadius" Value="7" />
+        <Setter Property="Margin" Value="1" />
+        <Setter Property="IsHitTestVisible" Value="False" />
+        <Setter Property="Visibility" Value="Collapsed" />
+    </Style>
+
+    <Style x:Key="HotkeyOverlayText" TargetType="TextBlock">
+        <Setter Property="FontSize" Value="{StaticResource Type.Caption}" />
+        <Setter Property="Margin" Value="10,0" />
+        <Setter Property="VerticalAlignment" Value="Center" />
+        <Setter Property="Foreground" Value="{StaticResource Tertiary}" />
+        <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+    </Style>
+
+    <!-- 已绑定时的 keycap 串。IsHitTestVisible=False：点它等于点下面的录制框。 -->
+    <Style x:Key="HotkeyKeys" TargetType="StackPanel">
+        <Setter Property="Orientation" Value="Horizontal" />
+        <Setter Property="Margin" Value="8,0,30,0" />
+        <Setter Property="VerticalAlignment" Value="Center" />
+        <Setter Property="IsHitTestVisible" Value="False" />
+    </Style>
+
+    <Style x:Key="Keycap" TargetType="Border">
+        <Setter Property="Background" Value="{StaticResource Well}" />
+        <Setter Property="BorderBrush" Value="{StaticResource LineStrong}" />
+        <Setter Property="BorderThickness" Value="1,1,1,2" />
+        <Setter Property="CornerRadius" Value="5" />
+        <Setter Property="Padding" Value="6,1,6,1" />
+        <Setter Property="Margin" Value="0,0,4,0" />
+        <Setter Property="MinWidth" Value="22" />
+    </Style>
+
+    <!-- ==================== 下拉框 ==================== -->
+    <ControlTemplate x:Key="ComboToggle" TargetType="ToggleButton">
+        <Border Background="Transparent" />
+    </ControlTemplate>
+
+    <Style x:Key="ComboItem" TargetType="ComboBoxItem">
+        <Setter Property="Padding" Value="10,7" />
+        <Setter Property="FontSize" Value="{StaticResource Type.Text}" />
+        <Setter Property="Foreground" Value="{StaticResource Ink}" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="ComboBoxItem">
+                    <Border x:Name="Chrome" Background="Transparent" CornerRadius="{StaticResource Radius.S}"
+                            Padding="{TemplateBinding Padding}" Margin="4,1">
+                        <ContentPresenter />
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsHighlighted" Value="True">
+                            <Setter TargetName="Chrome" Property="Background" Value="{StaticResource TrackFill}" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- Tag = 空值时的占位文字（例如 Ollama 模型「自动挑选」）。 -->
+    <Style x:Key="Field.Combo" TargetType="ComboBox">
+        <Setter Property="Height" Value="{StaticResource Height.Control}" />
+        <Setter Property="FontSize" Value="{StaticResource Type.Text}" />
+        <Setter Property="Foreground" Value="{StaticResource Ink}" />
+        <Setter Property="ItemContainerStyle" Value="{StaticResource ComboItem}" />
+        <Setter Property="MaxDropDownHeight" Value="260" />
+        <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="ComboBox">
+                    <Grid>
+                        <Border x:Name="Chrome" Background="{StaticResource Paper}" BorderBrush="{StaticResource Line}"
+                                BorderThickness="1" CornerRadius="{StaticResource Radius.M}" />
+                        <ToggleButton Template="{StaticResource ComboToggle}" Focusable="False" ClickMode="Press"
+                                      IsChecked="{Binding IsDropDownOpen, Mode=TwoWay,
+                                                  RelativeSource={RelativeSource TemplatedParent}}" />
+                        <TextBlock x:Name="Placeholder" Margin="11,0,32,0" VerticalAlignment="Center"
+                                   IsHitTestVisible="False" Visibility="Collapsed"
+                                   Foreground="{StaticResource Tertiary}"
+                                   Text="{TemplateBinding Tag}" />
+                        <TextBox x:Name="PART_EditableTextBox" Margin="10,0,32,0" VerticalAlignment="Center"
+                                 Background="Transparent" BorderThickness="0" Padding="0"
+                                 Foreground="{StaticResource Ink}" CaretBrush="{StaticResource Ink}"
+                                 SelectionBrush="{StaticResource Vermilion}"
+                                 IsReadOnly="{TemplateBinding IsReadOnly}" />
+                        <ContentPresenter x:Name="Selected" Margin="11,0,32,0" VerticalAlignment="Center"
+                                          IsHitTestVisible="False" Visibility="Collapsed"
+                                          Content="{TemplateBinding SelectionBoxItem}"
+                                          ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}" />
+                        <Path Data="M6,9.5 L12,15.5 L18,9.5" Stroke="{StaticResource Muted}" StrokeThickness="2.2"
+                              StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                              Stretch="None" Width="24" Height="24" HorizontalAlignment="Right"
+                              VerticalAlignment="Center" Margin="0,0,5,0" IsHitTestVisible="False"
+                              RenderTransformOrigin="0.5,0.5">
+                            <Path.RenderTransform>
+                                <ScaleTransform ScaleX="0.58" ScaleY="0.58" />
+                            </Path.RenderTransform>
+                        </Path>
+                        <Popup x:Name="PART_Popup" Placement="Bottom" AllowsTransparency="True" Focusable="False"
+                               IsOpen="{TemplateBinding IsDropDownOpen}" PopupAnimation="Fade">
+                            <Border Background="{StaticResource Paper}" BorderBrush="{StaticResource Line}" BorderThickness="1"
+                                    CornerRadius="{StaticResource Radius.M}" Margin="0,4,10,10" Padding="0,4"
+                                    MinWidth="{Binding ActualWidth, RelativeSource={RelativeSource TemplatedParent}}"
+                                    MaxHeight="{TemplateBinding MaxDropDownHeight}">
+                                <Border.Effect>
+                                    <DropShadowEffect BlurRadius="14" ShadowDepth="3" Direction="270" Opacity="0.13" />
+                                </Border.Effect>
+                                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                                    <ItemsPresenter />
+                                </ScrollViewer>
+                            </Border>
+                        </Popup>
+                    </Grid>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsEditable" Value="False">
+                            <Setter TargetName="PART_EditableTextBox" Property="Visibility" Value="Collapsed" />
+                            <Setter TargetName="Selected" Property="Visibility" Value="Visible" />
+                        </Trigger>
+                        <MultiTrigger>
+                            <MultiTrigger.Conditions>
+                                <Condition Property="IsEditable" Value="True" />
+                                <Condition Property="Text" Value="" />
+                                <Condition Property="IsKeyboardFocusWithin" Value="False" />
+                            </MultiTrigger.Conditions>
+                            <Setter TargetName="Placeholder" Property="Visibility" Value="Visible" />
+                        </MultiTrigger>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Chrome" Property="BorderBrush" Value="{StaticResource LineStrong}" />
+                        </Trigger>
+                        <Trigger Property="IsKeyboardFocusWithin" Value="True">
+                            <Setter TargetName="Chrome" Property="BorderBrush" Value="{StaticResource Vermilion}" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- ==================== 开关 ====================
+         Win11 的画法：关着是白底 + 1px Muted 描边（3.43:1，过非文字对比 3:1），滑块是一个灰点；
+         开着是朱红填充 + 白滑块。原来关着的轨道 #D5D5DA 对白底只有 1.46:1，看上去和禁用分不开。 -->
+    <Style x:Key="Switch" TargetType="CheckBox">
+        <Setter Property="Cursor" Value="Hand" />
+        <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing.Pill}" />
+        <Setter Property="VerticalAlignment" Value="Center" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="CheckBox">
+                    <Grid Width="40" Height="20" Background="Transparent">
+                        <Border x:Name="Track" CornerRadius="10" Background="{StaticResource Paper}"
+                                BorderBrush="{StaticResource Muted}" BorderThickness="1" />
+                        <Ellipse x:Name="Thumb" Width="12" Height="12" Fill="{StaticResource Secondary}"
+                                 HorizontalAlignment="Left" VerticalAlignment="Center" Margin="4,0,0,0" />
+                    </Grid>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Track" Property="Background" Value="{StaticResource HoverFill}" />
+                            <Setter TargetName="Thumb" Property="Width" Value="14" />
+                            <Setter TargetName="Thumb" Property="Height" Value="14" />
+                            <Setter TargetName="Thumb" Property="Margin" Value="3,0,0,0" />
+                        </Trigger>
+                        <Trigger Property="IsChecked" Value="True">
+                            <Setter TargetName="Track" Property="Background" Value="{StaticResource Vermilion}" />
+                            <Setter TargetName="Track" Property="BorderBrush" Value="{StaticResource Vermilion}" />
+                            <Setter TargetName="Thumb" Property="Fill" Value="{StaticResource Paper}" />
+                            <Setter TargetName="Thumb" Property="Width" Value="14" />
+                            <Setter TargetName="Thumb" Property="Height" Value="14" />
+                            <Setter TargetName="Thumb" Property="Margin" Value="23,0,0,0" />
+                        </Trigger>
+                        <MultiTrigger>
+                            <MultiTrigger.Conditions>
+                                <Condition Property="IsChecked" Value="True" />
+                                <Condition Property="IsMouseOver" Value="True" />
+                            </MultiTrigger.Conditions>
+                            <Setter TargetName="Track" Property="Background" Value="{StaticResource VermilionDeep}" />
+                            <Setter TargetName="Track" Property="BorderBrush" Value="{StaticResource VermilionDeep}" />
+                        </MultiTrigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter Property="Opacity" Value="0.45" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- ==================== 选择卡 ====================
+         描边永远是 1px：选中换朱红描边 + 一层很淡的朱色底 + 右上角的勾。
+         原来选中时描边从 1 变 1.5，内容跟着挪半个像素，碰上 UseLayoutRounding 就是一次 1px 的跳动。
+         内容（图标 / 插图 / 标题 / 说明）由各卡自己给；CardIcon 样式让图标跟着选中变朱红。 -->
+    <Style x:Key="SelectCard" TargetType="RadioButton">
+        <Setter Property="Cursor" Value="Hand" />
+        <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
+        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="RadioButton">
+                    <Border x:Name="Chrome" CornerRadius="{StaticResource Radius.L}" Background="{StaticResource Paper}"
+                            BorderBrush="{StaticResource Line}" BorderThickness="1" Padding="14,12"
+                            SnapsToDevicePixels="True">
+                        <Grid>
+                            <ContentPresenter Margin="0,0,24,0" />
+                            <Grid Width="16" Height="16" HorizontalAlignment="Right" VerticalAlignment="Top"
+                                  Margin="0,1,0,0">
+                                <Ellipse x:Name="Dot" Fill="{StaticResource Paper}" Stroke="{StaticResource Muted}"
+                                         StrokeThickness="1.2" />
+                                <Path x:Name="Tick" Data="M4.4,8.2 L6.8,10.5 L11.4,5.6" Stroke="{StaticResource Paper}"
+                                      StrokeThickness="1.9" Visibility="Collapsed"
+                                      StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" />
+                            </Grid>
+                        </Grid>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Chrome" Property="BorderBrush" Value="{StaticResource LineStrong}" />
+                        </Trigger>
+                        <Trigger Property="IsChecked" Value="True">
+                            <Setter TargetName="Chrome" Property="BorderBrush" Value="{StaticResource Vermilion}" />
+                            <Setter TargetName="Chrome" Property="Background" Value="{StaticResource VermilionTint}" />
+                            <Setter TargetName="Dot" Property="Fill" Value="{StaticResource Vermilion}" />
+                            <Setter TargetName="Dot" Property="Stroke" Value="{StaticResource Vermilion}" />
+                            <Setter TargetName="Tick" Property="Visibility" Value="Visible" />
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter Property="Opacity" Value="0.45" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <Style x:Key="CardIcon" TargetType="Path">
+        <Setter Property="Width" Value="19" />
+        <Setter Property="Height" Value="19" />
+        <Setter Property="Stretch" Value="None" />
+        <Setter Property="Stroke" Value="{StaticResource Muted}" />
+        <Setter Property="StrokeThickness" Value="1.5" />
+        <Setter Property="StrokeStartLineCap" Value="Round" />
+        <Setter Property="StrokeEndLineCap" Value="Round" />
+        <Setter Property="StrokeLineJoin" Value="Round" />
+        <Style.Triggers>
+            <DataTrigger Binding="{Binding IsChecked, RelativeSource={RelativeSource AncestorType=RadioButton}}" Value="True">
+                <Setter Property="Stroke" Value="{StaticResource Vermilion}" />
+            </DataTrigger>
+        </Style.Triggers>
+    </Style>
+
+    <!-- ==================== 分段选择 ====================
+         一条轨道 + 等宽的段（外面用 UniformGrid Rows=1）：上下两行的第二段左缘永远对齐。
+         选中 = 白色小片 + 细描边 + 半粗，不再是实心墨黑 —— 那是全页最重的像素，
+         却给了语言、来源、背景这些次要选择。实心墨只留给主按钮。 -->
+    <Style x:Key="SegmentTrack" TargetType="Border">
+        <Setter Property="Background" Value="{StaticResource TrackFill}" />
+        <Setter Property="CornerRadius" Value="{StaticResource Radius.M}" />
+        <Setter Property="Padding" Value="2" />
+    </Style>
+
+    <Style x:Key="Segment" TargetType="RadioButton">
+        <Setter Property="Cursor" Value="Hand" />
+        <Setter Property="FontSize" Value="{StaticResource Type.Text}" />
+        <Setter Property="Foreground" Value="{StaticResource Secondary}" />
+        <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="RadioButton">
+                    <Border x:Name="Chrome" Height="{StaticResource Height.Compact}"
+                            CornerRadius="{StaticResource Radius.S}" Padding="12,0"
+                            Background="Transparent" BorderBrush="Transparent" BorderThickness="1">
+                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter Property="Foreground" Value="{StaticResource Ink}" />
+                        </Trigger>
+                        <Trigger Property="IsChecked" Value="True">
+                            <Setter TargetName="Chrome" Property="Background" Value="{StaticResource Paper}" />
+                            <Setter TargetName="Chrome" Property="BorderBrush" Value="{StaticResource ChipLine}" />
+                            <Setter Property="Foreground" Value="{StaticResource Ink}" />
+                            <Setter Property="FontWeight" Value="SemiBold" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- 频谱样式磁贴：上面一张缩略图（SpectrumThumb），下面样式名。选中语言与选择卡相同。 -->
+    <Style x:Key="Tile" TargetType="RadioButton">
+        <Setter Property="Cursor" Value="Hand" />
+        <Setter Property="FontSize" Value="{StaticResource Type.Caption}" />
+        <Setter Property="Foreground" Value="{StaticResource Secondary}" />
+        <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
+        <Setter Property="Margin" Value="0,0,8,0" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="RadioButton">
+                    <Border x:Name="Chrome" CornerRadius="{StaticResource Radius.M}" Background="{StaticResource Paper}"
+                            BorderBrush="{StaticResource Line}" BorderThickness="1" Padding="4,6,4,5"
+                            SnapsToDevicePixels="True">
+                        <!-- 左右内边距 4 而不是 6：最小窗口（客户区 704）下五块磁贴每块 72.4，
+                             内容区只剩 58 装不下 60 宽的「地平线光栅」，「栅」最右那一竖被裁掉。 -->
+                        <StackPanel>
+                            <Border CornerRadius="5" Background="#232327" Height="30" ClipToBounds="True">
+                                <local:SpectrumThumb Appearance="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}}"
+                                                     Margin="6,3" />
+                            </Border>
+                            <ContentPresenter HorizontalAlignment="Center" Margin="0,5,0,0" />
+                        </StackPanel>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Chrome" Property="BorderBrush" Value="{StaticResource LineStrong}" />
+                            <Setter Property="Foreground" Value="{StaticResource Ink}" />
+                        </Trigger>
+                        <Trigger Property="IsChecked" Value="True">
+                            <Setter TargetName="Chrome" Property="BorderBrush" Value="{StaticResource Vermilion}" />
+                            <Setter TargetName="Chrome" Property="Background" Value="{StaticResource VermilionTint}" />
+                            <Setter Property="Foreground" Value="{StaticResource Ink}" />
+                            <Setter Property="FontWeight" Value="SemiBold" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- ==================== 按钮 ==================== -->
+    <Style x:Key="Ghost" TargetType="Button">
+        <Setter Property="Height" Value="{StaticResource Height.Control}" />
+        <Setter Property="Padding" Value="14,0" />
+        <Setter Property="FontSize" Value="{StaticResource Type.Text}" />
+        <Setter Property="Cursor" Value="Hand" />
+        <Setter Property="Foreground" Value="{StaticResource Ink}" />
+        <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Button">
+                    <Border x:Name="Chrome" CornerRadius="{StaticResource Radius.M}" Background="{StaticResource Paper}"
+                            BorderBrush="{StaticResource Line}" BorderThickness="1"
+                            Padding="{TemplateBinding Padding}" SnapsToDevicePixels="True">
+                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Chrome" Property="Background" Value="{StaticResource HoverFill}" />
+                            <Setter TargetName="Chrome" Property="BorderBrush" Value="{StaticResource LineStrong}" />
+                        </Trigger>
+                        <Trigger Property="IsPressed" Value="True">
+                            <Setter TargetName="Chrome" Property="Background" Value="{StaticResource PressedFill}" />
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter Property="Opacity" Value="0.45" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <Style x:Key="Ghost.Small" TargetType="Button" BasedOn="{StaticResource Ghost}">
+        <Setter Property="Height" Value="{StaticResource Height.Compact}" />
+        <Setter Property="Padding" Value="12,0" />
+        <Setter Property="FontSize" Value="{StaticResource Type.Caption}" />
+    </Style>
+
+    <Style x:Key="Primary" TargetType="Button" BasedOn="{StaticResource Ghost}">
+        <Setter Property="Padding" Value="20,0" />
+        <Setter Property="Foreground" Value="{StaticResource Paper}" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Button">
+                    <Border x:Name="Chrome" CornerRadius="{StaticResource Radius.M}" Background="{StaticResource Ink}"
+                            Padding="{TemplateBinding Padding}">
+                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Chrome" Property="Background" Value="#333338" />
+                        </Trigger>
+                        <Trigger Property="IsPressed" Value="True">
+                            <Setter TargetName="Chrome" Property="Background" Value="#000000" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- 纯文字按钮（跳到别的页、打开文件夹这一类轻操作）。 -->
+    <Style x:Key="LinkButton" TargetType="Button">
+        <Setter Property="Cursor" Value="Hand" />
+        <Setter Property="FontSize" Value="{StaticResource Type.Caption}" />
+        <Setter Property="Foreground" Value="{StaticResource Ink}" />
+        <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Button">
+                    <Border Background="Transparent" Padding="2,2">
+                        <StackPanel Orientation="Horizontal">
+                            <ContentPresenter x:Name="Text" VerticalAlignment="Center" />
+                            <Path x:Name="Arrow" Data="M0,0 L3.5,3.5 L0,7" Stroke="{TemplateBinding Foreground}"
+                                  StrokeThickness="1.4" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                  StrokeLineJoin="Round" VerticalAlignment="Center" Margin="5,1,0,0" />
+                        </StackPanel>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter Property="Foreground" Value="{StaticResource Vermilion}" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- 录制框里的 ×：清除绑定。原来只能按 Esc，而那一句只写在提示里，没人发现得了。
+         不可获得焦点 —— 点它不能先把焦点抢给录制框（那会进入录制态）。 -->
+    <Style x:Key="ClearButton" TargetType="Button">
+        <Setter Property="Width" Value="22" />
+        <Setter Property="Height" Value="22" />
+        <Setter Property="Focusable" Value="False" />
+        <Setter Property="Cursor" Value="Hand" />
+        <Setter Property="HorizontalAlignment" Value="Right" />
+        <Setter Property="VerticalAlignment" Value="Center" />
+        <Setter Property="Margin" Value="0,0,5,0" />
+        <Setter Property="ToolTip" Value="清除这个快捷键" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Button">
+                    <Border x:Name="Hit" CornerRadius="{StaticResource Radius.S}" Background="Transparent">
+                        <Path x:Name="Glyph" Data="M0,0 L7,7 M7,0 L0,7" Stroke="{StaticResource Muted}"
+                              StrokeThickness="1.4" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                              HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Hit" Property="Background" Value="{StaticResource PressedFill}" />
+                            <Setter TargetName="Glyph" Property="Stroke" Value="{StaticResource Ink}" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- ==================== 「高级」折叠区 ====================
+         表头是一整行的开关按钮：文字 + 一个会翻转的 chevron。内容区不另加边框，直接接一组卡片。
+         chevron 的翻转在 Setter 里整个换掉 RenderTransform —— TargetName 指向 Transform 会 MC4111
+         （那是 Freezable，不在可视树上）；RenderTransformOrigin 写在元素上，不写在触发器里。 -->
+    <Style x:Key="ExpanderHeader" TargetType="ToggleButton">
+        <Setter Property="Cursor" Value="Hand" />
+        <Setter Property="Foreground" Value="{StaticResource Secondary}" />
+        <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="ToggleButton">
+                    <Border Background="Transparent" Padding="2,6">
+                        <StackPanel Orientation="Horizontal">
+                            <ContentPresenter VerticalAlignment="Center"
+                                              TextElement.FontSize="{StaticResource Type.Body}"
+                                              TextElement.FontWeight="SemiBold" />
+                            <Path x:Name="Chevron" Data="M0,0 L4.5,4.5 L9,0" Stroke="{TemplateBinding Foreground}"
+                                  StrokeThickness="1.5" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                  StrokeLineJoin="Round" VerticalAlignment="Center" Margin="8,2,0,0"
+                                  RenderTransformOrigin="0.5,0.5" />
+                        </StackPanel>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter Property="Foreground" Value="{StaticResource Ink}" />
+                        </Trigger>
+                        <Trigger Property="IsChecked" Value="True">
+                            <Setter TargetName="Chevron" Property="RenderTransform">
+                                <Setter.Value>
+                                    <RotateTransform Angle="180" />
+                                </Setter.Value>
+                            </Setter>
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <Style x:Key="Advanced" TargetType="Expander">
+        <Setter Property="Margin" Value="0,20,0,0" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Expander">
+                    <StackPanel>
+                        <ToggleButton x:Name="HeaderSite" Style="{StaticResource ExpanderHeader}"
+                                      HorizontalAlignment="Left"
+                                      Content="{TemplateBinding Header}"
+                                      IsChecked="{Binding IsExpanded, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}" />
+                        <ContentPresenter x:Name="Body" Margin="0,6,0,0" Visibility="Collapsed" />
+                    </StackPanel>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsExpanded" Value="True">
+                            <Setter TargetName="Body" Property="Visibility" Value="Visible" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- 结果胶囊：● 连接正常 · 发现 5 个模型。点的颜色由代码给（绿 / 琥珀 / 灰）。 -->
+    <Style x:Key="Pill" TargetType="Border">
+        <Setter Property="Background" Value="{StaticResource Rail}" />
+        <Setter Property="BorderBrush" Value="{StaticResource Line}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="CornerRadius" Value="13" />
+        <Setter Property="Padding" Value="10,4,12,4" />
+        <Setter Property="HorizontalAlignment" Value="Left" />
+    </Style>
+
+</ResourceDictionary>

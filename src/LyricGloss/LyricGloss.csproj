@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net9.0-windows10.0.19041.0</TargetFramework>
+    <SupportedOSPlatformVersion>10.0.17763.0</SupportedOSPlatformVersion>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <AssemblyName>LyricGloss</AssemblyName>
+    <RootNamespace>LyricGloss</RootNamespace>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Assets/app.ico</ApplicationIcon>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../LyricGloss.Core/LyricGloss.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- 渲染层里少数几个只该给测试看的入口（如译文缩排算法） -->
+    <InternalsVisibleTo Include="LyricGloss.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- 内嵌而非拷到输出目录：单文件发布时托盘图标也要取得到 -->
+    <EmbeddedResource Include="Assets/tray.ico" />
+    <EmbeddedResource Include="Assets/app.ico" />
+  </ItemGroup>
+
+</Project>

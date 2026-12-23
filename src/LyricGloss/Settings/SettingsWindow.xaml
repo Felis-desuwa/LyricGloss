@@ -1,0 +1,1021 @@
+<Window x:Class="LyricGloss.SettingsWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:LyricGloss.Settings"
+        Title="LyricGloss"
+        Width="820" Height="720"
+        MinWidth="720" MinHeight="560"
+        WindowStartupLocation="CenterScreen"
+        ResizeMode="CanResize"
+        Background="#FFFFFFFF"
+        UseLayoutRounding="True"
+        FontFamily="Segoe UI Variable Text, Segoe UI, Microsoft YaHei UI"
+        FontSize="13">
+
+    <!--
+        外观全部来自 Theme.xaml（调色板、字号阶梯、控件模板、SettingRow 的隐式样式）。
+        这里只有结构：左栏（身份 / 导航 / 状态卡）+ 右侧（标题 / 页 / 细页脚）。
+
+        XAML 里**没有任何事件属性**：所有处理器都在 code-behind 构造函数里、
+        LoadFromSettings 之后才挂。IsChecked="True" 这类默认值在 InitializeComponent 期间生效，
+        那时还没有处理器 —— 把处理器挪进 XAML 的话，它们会在后面的字段还是 null 时就触发。
+    -->
+    <Window.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="/LyricGloss;component/Settings/Theme.xaml" />
+            </ResourceDictionary.MergedDictionaries>
+
+            <!-- 数值框在行里一律同宽、靠右，不再三等分铺满（原来 150px 的框里装一两位数）。 -->
+            <Style TargetType="local:Stepper">
+                <Setter Property="Width" Value="136" />
+            </Style>
+        </ResourceDictionary>
+    </Window.Resources>
+
+    <Grid>
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="212" />
+            <ColumnDefinition Width="*" />
+        </Grid.ColumnDefinitions>
+
+        <!-- ==================== 左栏 ==================== -->
+        <Border Grid.Column="0" Background="{StaticResource Rail}" BorderBrush="{StaticResource Line}"
+                BorderThickness="0,0,1,0">
+            <DockPanel Margin="0,22,0,16">
+
+                <!-- 身份：图标就是应用图标本身（墨底 + 白/朱双行） -->
+                <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="18,0,18,24">
+                    <Grid Width="34" Height="34" VerticalAlignment="Center" Margin="0,0,11,0">
+                        <Border CornerRadius="8" Background="{StaticResource Ink}" />
+                        <Rectangle Width="19.1" Height="3.2" RadiusX="1.6" RadiusY="1.6" Fill="#FFFFFF"
+                                   HorizontalAlignment="Left" VerticalAlignment="Top" Margin="7.4,11.1,0,0" />
+                        <Rectangle Width="14.3" Height="3.2" RadiusX="1.6" RadiusY="1.6"
+                                   Fill="{StaticResource Vermilion}"
+                                   HorizontalAlignment="Left" VerticalAlignment="Top" Margin="7.4,18,0,0" />
+                    </Grid>
+                    <StackPanel VerticalAlignment="Center">
+                        <TextBlock Text="LyricGloss" FontSize="14" FontWeight="SemiBold"
+                                   Foreground="{StaticResource Ink}" />
+                        <TextBlock Text="中文歌词叠加" FontSize="{StaticResource Type.Small}" Margin="0,2,0,0"
+                                   Foreground="{StaticResource Tertiary}" />
+                    </StackPanel>
+                </StackPanel>
+
+                <!-- 状态卡（贴底）。第二行没有内容时整行收起，不留一块空白。 -->
+                <Border DockPanel.Dock="Bottom" Margin="12,12,12,0" Padding="12,10" Background="{StaticResource Paper}"
+                        BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="{StaticResource Radius.M}">
+                    <StackPanel>
+                        <DockPanel>
+                            <Ellipse x:Name="StatusDot" DockPanel.Dock="Left" Width="7" Height="7"
+                                     Fill="{StaticResource Faint}" VerticalAlignment="Center" Margin="0,1,8,0" />
+                            <TextBlock x:Name="StatusHeadline" Text="正在检测…" FontSize="{StaticResource Type.Caption}"
+                                       FontWeight="SemiBold" Foreground="{StaticResource Ink}"
+                                       VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                        </DockPanel>
+                        <TextBlock x:Name="StatusDetail" FontSize="{StaticResource Type.Small}" Margin="15,5,0,0"
+                                   LineHeight="17" Foreground="{StaticResource Tertiary}" TextWrapping="Wrap"
+                                   Visibility="Collapsed" />
+                    </StackPanel>
+                </Border>
+
+                <!-- 导航。Tag = 图标几何（17×17，描边 1.4）。 -->
+                <StackPanel Margin="10,0,10,0" VerticalAlignment="Top">
+                    <RadioButton x:Name="NavGeneral" Style="{StaticResource NavItem}" GroupName="Nav" Content="常规"
+                                 IsChecked="True"
+                                 Tag="M1.8,3.8 H3.6 M7.6,3.8 H15.2 M5.6,2 A1.8,1.8 0 1 1 5.6,5.6 A1.8,1.8 0 1 1 5.6,2 Z M1.8,8.5 H9.4 M13.4,8.5 H15.2 M11.4,6.7 A1.8,1.8 0 1 1 11.4,10.3 A1.8,1.8 0 1 1 11.4,6.7 Z M1.8,13.2 H4.8 M8.8,13.2 H15.2 M6.8,11.4 A1.8,1.8 0 1 1 6.8,15 A1.8,1.8 0 1 1 6.8,11.4 Z" />
+                    <RadioButton x:Name="NavEngine" Style="{StaticResource NavItem}" GroupName="Nav" Content="翻译"
+                                 Tag="M2.2,5.6 H12.4 M9.6,2.8 L12.4,5.6 L9.6,8.4 M14.8,11.4 H4.6 M7.4,8.6 L4.6,11.4 L7.4,14.2" />
+                    <RadioButton x:Name="NavLook" Style="{StaticResource NavItem}" GroupName="Nav" Content="叠加层"
+                                 Tag="M1.8,3.4 H15.2 M3.6,6.4 H11.2 V9.6 H3.6 Z M1.8,13.4 H15.2" />
+                    <RadioButton x:Name="NavBar" Style="{StaticResource NavItem}" GroupName="Nav" Content="歌词条"
+                                 Tag="M2.6,3.8 H14.4 A1.2,1.2 0 0 1 15.6,5 V12 A1.2,1.2 0 0 1 14.4,13.2 H2.6 A1.2,1.2 0 0 1 1.4,12 V5 A1.2,1.2 0 0 1 2.6,3.8 Z M4,6.6 H7 V10.4 H4 Z M9.2,7.3 H13 M9.2,9.9 H11.6" />
+                    <RadioButton x:Name="NavBehavior" Style="{StaticResource NavItem}" GroupName="Nav" Content="快捷键"
+                                 Tag="M2.6,4 H14.4 A1.4,1.4 0 0 1 15.8,5.4 V11.6 A1.4,1.4 0 0 1 14.4,13 H2.6 A1.4,1.4 0 0 1 1.2,11.6 V5.4 A1.4,1.4 0 0 1 2.6,4 Z M4.2,7 H4.3 M6.8,7 H6.9 M9.4,7 H9.5 M12,7 H12.1 M5.4,10 H11.6" />
+                    <RadioButton x:Name="NavDiag" Style="{StaticResource NavItem}" GroupName="Nav" Content="诊断与数据"
+                                 Tag="M1.4,8.5 H4 L6,3.6 L8.6,13.4 L10.6,8.5 H15.6" />
+                </StackPanel>
+            </DockPanel>
+        </Border>
+
+        <!-- ==================== 右栏 ==================== -->
+        <DockPanel Grid.Column="1">
+
+            <!-- 细页脚：左边是一行反馈（SetFootnote），右边只剩「完成」。
+                 页面动作（测试连接、恢复默认、打开日志文件夹）都挪回了它们作用的那一处。 -->
+            <Border DockPanel.Dock="Bottom" Height="48" BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0"
+                    Padding="32,0">
+                <DockPanel VerticalAlignment="Center">
+                    <Button x:Name="OkButton" DockPanel.Dock="Right" Style="{StaticResource Primary}"
+                            Content="完成" IsDefault="True" />
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,12,0">
+                        <Ellipse x:Name="FootDot" Width="7" Height="7" Fill="{StaticResource Faint}"
+                                 VerticalAlignment="Center" Margin="0,1,8,0" Visibility="Collapsed" />
+                        <TextBlock x:Name="FootText" Text="改动即时生效" FontSize="{StaticResource Type.Caption}"
+                                   Foreground="{StaticResource Tertiary}" VerticalAlignment="Center"
+                                   TextTrimming="CharacterEllipsis" />
+                    </StackPanel>
+                </DockPanel>
+            </Border>
+
+            <!-- 标题。右边是本页的动作（目前只有两页的「恢复默认」）。 -->
+            <Grid DockPanel.Dock="Top" Margin="32,24,32,16">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <StackPanel Grid.Column="0">
+                    <TextBlock x:Name="PageTitleText" Style="{StaticResource PageTitle}" Text="常规" />
+                    <TextBlock x:Name="PageSubtitleText" Style="{StaticResource PageSubtitle}"
+                               Text="先选译文怎么出现，细节在各自的页里调" />
+                </StackPanel>
+                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Top" Margin="16,0,0,0">
+                    <Button x:Name="RestoreLookButton" Style="{StaticResource Ghost.Small}" Content="恢复默认"
+                            Visibility="Collapsed" ToolTip="把叠加层的排版、字体、配色恢复成默认值" />
+                    <Button x:Name="RestoreBarButton" Style="{StaticResource Ghost.Small}" Content="恢复默认"
+                            Visibility="Collapsed" ToolTip="把歌词条的背景、字号、圆角、不透明度、频谱与副歌发光恢复成默认值" />
+                </StackPanel>
+            </Grid>
+
+            <Grid>
+
+                <!-- ============ 常规 ============ -->
+                <ScrollViewer x:Name="PageGeneral" Style="{StaticResource PageScroller}">
+                    <StackPanel Style="{StaticResource PageBody}">
+
+                        <Border Style="{StaticResource Card}">
+                            <local:RowStack>
+                                <local:SettingRow Title="显示译文" Description="关掉后程序照常驻留，只是不再显示任何译文。"
+                                                  Details="总开关。关掉后程序继续常驻，但不再叠加任何内容。托盘菜单里也能切。">
+                                    <CheckBox x:Name="EnabledCheck" Style="{StaticResource Switch}" />
+                                </local:SettingRow>
+                            </local:RowStack>
+                        </Border>
+
+                        <!-- 显示形态是这个程序最顶层的分叉：它决定「叠加层」「歌词条」哪一页此刻生效。
+                             原来挂在「歌词条」页顶上 —— 页名叫歌词条，第一件事却是选要不要歌词条。 -->
+                        <TextBlock Text="显示形态" Style="{StaticResource GroupHeader}" />
+                        <UniformGrid Columns="2">
+                            <RadioButton x:Name="ModeOverlay" Style="{StaticResource SelectCard}" GroupName="Mode"
+                                         Margin="0,0,6,0" AutomationProperties.Name="贴在歌词下方">
+                                <StackPanel>
+                                    <Border Height="60" CornerRadius="{StaticResource Radius.M}" Background="{StaticResource Rail}"
+                                            Margin="0,0,-24,12">
+                                        <Canvas Width="150" Height="44" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                            <Rectangle Canvas.Left="6" Canvas.Top="2" Width="112" Height="5" RadiusX="2.5" RadiusY="2.5" Fill="#D6D6DB" />
+                                            <Rectangle Canvas.Left="6" Canvas.Top="13" Width="132" Height="7" RadiusX="3.5" RadiusY="3.5" Fill="{StaticResource Ink}" />
+                                            <Rectangle Canvas.Left="6" Canvas.Top="24" Width="86" Height="6" RadiusX="3" RadiusY="3" Fill="{StaticResource Vermilion}" />
+                                            <Rectangle Canvas.Left="6" Canvas.Top="37" Width="100" Height="5" RadiusX="2.5" RadiusY="2.5" Fill="#D6D6DB" />
+                                        </Canvas>
+                                    </Border>
+                                    <TextBlock Text="贴在歌词下方" Style="{StaticResource CardTitle}" />
+                                    <TextBlock Text="贴在正在唱的那一行下面" Style="{StaticResource CardSubtitle}" />
+                                </StackPanel>
+                            </RadioButton>
+                            <RadioButton x:Name="ModeBar" Style="{StaticResource SelectCard}" GroupName="Mode"
+                                         Margin="6,0,0,0" AutomationProperties.Name="独立歌词条">
+                                <StackPanel>
+                                    <Border Height="60" CornerRadius="{StaticResource Radius.M}" Background="{StaticResource Rail}"
+                                            Margin="0,0,-24,12">
+                                        <Canvas Width="150" Height="44" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                            <Rectangle Canvas.Left="4" Canvas.Top="2" Width="142" Height="40" RadiusX="9" RadiusY="9">
+                                                <Rectangle.Fill>
+                                                    <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+                                                        <GradientStop Color="#3A2A36" Offset="0" />
+                                                        <GradientStop Color="#1C191F" Offset="1" />
+                                                    </LinearGradientBrush>
+                                                </Rectangle.Fill>
+                                            </Rectangle>
+                                            <Rectangle Canvas.Left="11" Canvas.Top="9" Width="26" Height="26" RadiusX="4" RadiusY="4">
+                                                <Rectangle.Fill>
+                                                    <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+                                                        <GradientStop Color="#F28F5E" Offset="0" />
+                                                        <GradientStop Color="#B83B5E" Offset="0.55" />
+                                                        <GradientStop Color="#5E2A6E" Offset="1" />
+                                                    </LinearGradientBrush>
+                                                </Rectangle.Fill>
+                                            </Rectangle>
+                                            <Rectangle Canvas.Left="45" Canvas.Top="13" Width="74" Height="6" RadiusX="3" RadiusY="3" Fill="#FFFFFF" />
+                                            <Rectangle Canvas.Left="45" Canvas.Top="25" Width="52" Height="5" RadiusX="2.5" RadiusY="2.5" Fill="#9C9AA3" />
+                                        </Canvas>
+                                    </Border>
+                                    <TextBlock Text="独立歌词条" Style="{StaticResource CardTitle}" />
+                                    <TextBlock Text="常驻置顶的小窗，可拖可缩" Style="{StaticResource CardSubtitle}" />
+                                </StackPanel>
+                            </RadioButton>
+                        </UniformGrid>
+                        <TextBlock Style="{StaticResource Hint}" Margin="2,10,0,0"
+                                   Text="两种形态各自的样子，分别在「叠加层」「歌词条」两页里调。" />
+
+                        <TextBlock Text="启动" Style="{StaticResource GroupHeader}" />
+                        <Border Style="{StaticResource Card}">
+                            <local:RowStack>
+                                <local:SettingRow Title="开机自动启动" Description="登录时静默启动并驻留托盘。"
+                                                  Details="登录时静默启动并驻留托盘。写当前用户的 Run 项，不需要管理员权限。">
+                                    <CheckBox x:Name="AutoStartCheck" Style="{StaticResource Switch}" />
+                                </local:SettingRow>
+                            </local:RowStack>
+                        </Border>
+
+                        <!-- Discord 状态。默认关 —— 打开就是把正在听的歌公开给好友；没填应用 ID 时开着也不连。 -->
+                        <TextBlock Text="Discord" Style="{StaticResource GroupHeader}" />
+                        <Border Style="{StaticResource Card}">
+                            <local:RowStack>
+                                <local:SettingRow x:Name="DiscordRow" Title="在 Discord 上显示正在听的歌"
+                                                  Description="歌名、艺人和进度条，Discord 好友看得见。"
+                                                  Details="连本机 Discord 桌面版，在你的资料上显示「正在听」—— 歌名、艺人、进度条，暂停时停住并带一个暂停图标；关掉 Apple Music 或者关掉这一项就撤掉。Discord 没开时什么都不做，开了会自动连上。要先在下面填你自己的 Discord 应用 ID。别的同类工具也开着的话，两边会同时显示。">
+                                    <local:SettingRow.Note>
+                                        <TextBlock x:Name="DiscordStatusText" Style="{StaticResource RowDescription}" />
+                                    </local:SettingRow.Note>
+                                    <CheckBox x:Name="DiscordCheck" Style="{StaticResource Switch}" />
+                                </local:SettingRow>
+                                <!-- 三行子项直接挂在这一叠里、各自禁用：套一层 RowStack 的话总开关与第一行之间没有分隔线（里层的第一行不画线）。 -->
+                                <local:SettingRow x:Name="DiscordLyricRow" Title="显示当前这句歌词"
+                                                  Description="放在封面的悬停文字里，只放原文。"
+                                                  Details="此刻显示着的那一句原文（歌词条上的那句，包括推算的「≈」那句；叠加层模式下是正在唱的那一行），放在状态卡封面的悬停文字里，不放译文。没有在唱的那一句时显示专辑名。Discord 限着更新频率，一句一句换得快时会跳过中间几句，只会晚、不会抢在前面。">
+                                    <CheckBox x:Name="DiscordLyricCheck" Style="{StaticResource Switch}" />
+                                </local:SettingRow>
+                                <local:SettingRow x:Name="DiscordCoverRow" Title="封面与「在 Apple Music 打开」按钮"
+                                                  Description="会把曲名与艺人发给 Apple 的公开搜索接口。"
+                                                  Details="去 Apple 的公开搜索接口（itunes.apple.com，不用登录）按曲名与艺人找这一首，拿它的封面和 Apple Music 链接：状态卡上显示真封面，别人还能看到一颗「在 Apple Music 打开」的按钮。只在连着 Discord 时才去查（Discord 没开、应用 ID 不对时一个请求都不发）；只发曲名和艺人，不发歌词、不带账号信息；结果只记在内存里。对不上的歌用应用自带的图标、不带按钮。关掉就一个请求都不发。">
+                                    <CheckBox x:Name="DiscordCoverCheck" Style="{StaticResource Switch}" />
+                                </local:SettingRow>
+                                <local:SettingRow x:Name="DiscordIdRow" Title="应用 ID" Stacked="True"
+                                                  Description="必填。在 Discord 开发者后台建一个应用，把它的 Application ID 填进来。"
+                                                  Details="Discord 状态卡的标题与图标属于一个 Discord 应用，所以要用你自己的：打开 discord.com/developers/applications，新建一个应用（应用的名字就是卡片标题），复制 Application ID 填到这里。想要没有封面时的图标与暂停图标，就在那个应用的 Rich Presence 素材里上传名为 icon 和 paused 的两张图；不上传也行，那两处空着，其余照常。改完离开输入框才生效。">
+                                    <TextBox x:Name="DiscordIdBox" Style="{StaticResource Field}"
+                                             AutomationProperties.Name="Discord 应用 ID" />
+                                </local:SettingRow>
+                            </local:RowStack>
+                        </Border>
+
+                    </StackPanel>
+                </ScrollViewer>
+
+                <!-- ============ 翻译 ============ -->
+                <ScrollViewer x:Name="PageEngine" Style="{StaticResource PageScroller}" Visibility="Collapsed">
+                    <StackPanel Style="{StaticResource PageBody}">
+
+                        <UniformGrid Columns="2">
+                            <RadioButton x:Name="EngineOllama" Style="{StaticResource SelectCard}" GroupName="Engine"
+                                         Margin="0,0,6,0" AutomationProperties.Name="本机 Ollama">
+                                <DockPanel>
+                                    <Path DockPanel.Dock="Left" Style="{StaticResource CardIcon}" Margin="0,0,10,0"
+                                          VerticalAlignment="Top"
+                                          Data="M3.6,4.6 H15.4 A2,2 0 0 1 17.4,6.6 V12.4 A2,2 0 0 1 15.4,14.4 H3.6 A2,2 0 0 1 1.6,12.4 V6.6 A2,2 0 0 1 3.6,4.6 Z M6.2,8 V11 M9.5,6.9 V12.1 M12.8,8 V11" />
+                                    <StackPanel>
+                                        <TextBlock Text="本机 Ollama" Style="{StaticResource CardTitle}" />
+                                        <TextBlock Text="完全本地，不产生费用" Style="{StaticResource CardSubtitle}" />
+                                    </StackPanel>
+                                </DockPanel>
+                            </RadioButton>
+                            <RadioButton x:Name="EngineDeepSeek" Style="{StaticResource SelectCard}" GroupName="Engine"
+                                         Margin="6,0,0,0" AutomationProperties.Name="DeepSeek API">
+                                <DockPanel>
+                                    <Path DockPanel.Dock="Left" Style="{StaticResource CardIcon}" Margin="0,0,10,0"
+                                          VerticalAlignment="Top"
+                                          Data="M5.6,14.6 A3.2,3.2 0 0 1 5.9,8.2 A4.4,4.4 0 0 1 14.4,9.2 A2.9,2.9 0 0 1 13.9,14.6 Z" />
+                                    <StackPanel>
+                                        <TextBlock Text="DeepSeek API" Style="{StaticResource CardTitle}" />
+                                        <TextBlock Text="更快更准，按用量计费" Style="{StaticResource CardSubtitle}" />
+                                    </StackPanel>
+                                </DockPanel>
+                            </RadioButton>
+                        </UniformGrid>
+
+                        <TextBlock Text="连接" Style="{StaticResource GroupHeader}" />
+                        <Border Style="{StaticResource Card}">
+                            <local:RowStack>
+
+                                <!-- Ollama 参数 -->
+                                <local:RowStack x:Name="OllamaPanel">
+                                    <local:SettingRow Title="服务地址" Stacked="True">
+                                        <TextBox x:Name="OllamaUrlBox" Style="{StaticResource Field}"
+                                                 AutomationProperties.Name="Ollama 服务地址" />
+                                    </local:SettingRow>
+                                    <local:SettingRow Title="模型" Stacked="True">
+                                        <local:SettingRow.Description>
+                                            <TextBlock x:Name="ModelNote" Text="留空则按已装模型自动挑选"
+                                                       Style="{StaticResource RowDescription}" />
+                                        </local:SettingRow.Description>
+                                        <ComboBox x:Name="OllamaModelCombo" Style="{StaticResource Field.Combo}"
+                                                  IsEditable="True" Tag="自动挑选"
+                                                  AutomationProperties.Name="Ollama 模型" />
+                                    </local:SettingRow>
+                                </local:RowStack>
+
+                                <!-- DeepSeek 参数 -->
+                                <local:RowStack x:Name="DeepSeekPanel" Visibility="Collapsed">
+
+                                    <!-- 一次性告知：换到 DeepSeek 意味着歌词离开本机。
+                                         琥珀边框把它和灰底说明区分开 —— 这一块是要人读一眼再决定的，
+                                         不是随便扫过去的补充说明。点「知道了」之后由 API Key 那一行下面的
+                                         一句安静的说明接手（DeepSeekQuietHint）：不再打扰，但不彻底消失。 -->
+                                    <local:SettingRow x:Name="DeepSeekNotice">
+                                        <Border Style="{StaticResource AmberBar}">
+                                            <DockPanel>
+                                                <Path DockPanel.Dock="Left" Style="{StaticResource GlyphPath}"
+                                                      Data="{StaticResource Glyph.Warn}" Stroke="{StaticResource Amber}"
+                                                      Margin="0,2,10,0" />
+                                                <Button x:Name="DeepSeekNoticeButton" DockPanel.Dock="Right"
+                                                        Style="{StaticResource Ghost.Small}" Content="知道了"
+                                                        VerticalAlignment="Bottom" Margin="12,0,0,0" />
+                                                <TextBlock Style="{StaticResource Body}" Foreground="{StaticResource Ink}"><Run
+                                                    Text="使用 DeepSeek 时，整首歌的" /><Run Text="原文歌词" FontWeight="SemiBold" /><Run
+                                                    Text="会发送到 DeepSeek 的服务器。介意的话请改用本机 Ollama —— 功能一样，只是慢一些。译文缓存与 API Key 始终留在本机。" /></TextBlock>
+                                            </DockPanel>
+                                        </Border>
+                                    </local:SettingRow>
+
+                                    <local:SettingRow Title="API Key" Stacked="True">
+                                        <local:SettingRow.Description>
+                                            <StackPanel>
+                                                <TextBlock Style="{StaticResource RowDescription}"
+                                                           Text="以 DPAPI 加密存储，不落明文。" />
+                                                <TextBlock x:Name="DeepSeekQuietHint" Style="{StaticResource RowDescription}"
+                                                           Visibility="Collapsed"
+                                                           Text="原文歌词会发送到 DeepSeek 服务器；译文缓存与 API Key 留在本机。" />
+                                            </StackPanel>
+                                        </local:SettingRow.Description>
+                                        <PasswordBox x:Name="ApiKeyBox" Style="{StaticResource FieldPassword}"
+                                                     AutomationProperties.Name="DeepSeek API Key" />
+                                    </local:SettingRow>
+                                    <local:SettingRow Title="模型" Stacked="True">
+                                        <TextBox x:Name="DeepSeekModelBox" Style="{StaticResource Field}"
+                                                 AutomationProperties.Name="DeepSeek 模型" />
+                                    </local:SettingRow>
+                                </local:RowStack>
+
+                                <!-- 测试连接就在它测的那几个字段下面。原来在页脚，离服务地址约 500px，
+                                     结果只以页脚一行小字回报。现在结果以胶囊显示在这一行里。 -->
+                                <local:SettingRow Title="测试连接">
+                                    <local:SettingRow.Description>
+                                        <StackPanel>
+                                            <TextBlock x:Name="ConnectionHint" Style="{StaticResource RowDescription}"
+                                                       Text="确认服务可用；本机 Ollama 会顺便读出已装的模型。" />
+                                            <Border x:Name="ConnectionPill" Style="{StaticResource Pill}" Margin="0,4,0,0"
+                                                    Visibility="Collapsed">
+                                                <StackPanel Orientation="Horizontal">
+                                                    <Ellipse x:Name="ConnectionDot" Width="7" Height="7"
+                                                             Fill="{StaticResource Muted}" VerticalAlignment="Center"
+                                                             Margin="0,1,7,0" />
+                                                    <TextBlock x:Name="ConnectionText" FontSize="{StaticResource Type.Caption}"
+                                                               Foreground="{StaticResource Ink}" TextWrapping="Wrap" />
+                                                </StackPanel>
+                                            </Border>
+                                        </StackPanel>
+                                    </local:SettingRow.Description>
+                                    <Button x:Name="TestConnectionButton" Style="{StaticResource Ghost}" Content="测试" />
+                                </local:SettingRow>
+                            </local:RowStack>
+                        </Border>
+
+                        <TextBlock Text="译文" Style="{StaticResource GroupHeader}" />
+                        <Border Style="{StaticResource Card}">
+                            <local:RowStack>
+                                <local:SettingRow Title="译文语言">
+                                    <Border Style="{StaticResource SegmentTrack}" Width="208">
+                                        <UniformGrid Rows="1">
+                                            <RadioButton x:Name="LangSimplified" Style="{StaticResource Segment}"
+                                                         GroupName="Lang" Content="简体中文" IsChecked="True" />
+                                            <RadioButton x:Name="LangTraditional" Style="{StaticResource Segment}"
+                                                         GroupName="Lang" Content="繁體中文" />
+                                        </UniformGrid>
+                                    </Border>
+                                </local:SettingRow>
+                            </local:RowStack>
+                        </Border>
+
+                        <Expander Style="{StaticResource Advanced}" Header="高级">
+                            <Border Style="{StaticResource Card}">
+                                <local:RowStack>
+                                    <!-- 系统提示词排在译文语言之后：模板里的「译文语言」占位符
+                                         取的就是上面那个选择，先看见语言再看见占位符，顺序才讲得通。 -->
+                                    <local:SettingRow Title="自定义系统提示词"
+                                                      Description="直接修改送给模型的指令；关着就用内置的那一份。">
+                                        <CheckBox x:Name="SystemPromptCustomCheck" Style="{StaticResource Switch}" />
+                                    </local:SettingRow>
+
+                                    <!-- 整块跟着开关显隐：关着时摆一个改了也不生效的编辑框，比藏起来更让人困惑。 -->
+                                    <local:SettingRow x:Name="SystemPromptPanel" Visibility="Collapsed">
+                                        <StackPanel>
+                                            <!-- 这段说的是代价，不是功能。删掉「铁律」不会当场报错，
+                                                 只会让译文从某一行开始整体错位 —— 得先讲清楚再让人动手。
+                                                 只在开关打开之后出现：关着时它是噪音。 -->
+                                            <Border Style="{StaticResource AmberBar}" Margin="0,0,0,10">
+                                                <DockPanel>
+                                                    <Path DockPanel.Dock="Left" Style="{StaticResource GlyphPath}"
+                                                          Data="{StaticResource Glyph.Warn}" Stroke="{StaticResource Amber}"
+                                                          Margin="0,2,10,0" />
+                                                    <TextBlock Style="{StaticResource Body}" Foreground="{StaticResource Ink}"><Run
+                                                        Text="直接改送给模型的指令。" /><Run
+                                                        Text="「铁律」那三条是逐行对齐的协议基础，不是文风建议"
+                                                        FontWeight="SemiBold" /><Run
+                                                        Text="——删掉它们模型就会开始合并、拆分、漏行，而这类错误管线只能检测出来（那几行留空），无法修复。改完会按新提示词重新翻译，之前的缓存仍然保留。" /></TextBlock>
+                                                </DockPanel>
+                                            </Border>
+
+                                            <TextBox x:Name="SystemPromptBox" Style="{StaticResource Field.Multiline}"
+                                                     AcceptsReturn="True" AcceptsTab="False" TextWrapping="Wrap"
+                                                     VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                                                     SpellCheck.IsEnabled="False"
+                                                     FontFamily="Cascadia Mono, Consolas, Microsoft YaHei UI" FontSize="11.5"
+                                                     AutomationProperties.Name="系统提示词" />
+
+                                            <DockPanel Margin="0,10,0,0">
+                                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Top"
+                                                            Margin="12,0,0,0">
+                                                    <Button x:Name="ResetPromptButton" Style="{StaticResource Ghost.Small}"
+                                                            Content="还原默认" Margin="0,0,8,0" />
+                                                    <Button x:Name="InsertPlaceholderButton" Style="{StaticResource Ghost.Small}"
+                                                            Content="插入占位符" />
+                                                </StackPanel>
+                                                <TextBlock Style="{StaticResource Hint}"
+                                                           Text="发请求时会把【译文语言】替换成上面选的那一种，所以改语言不必再改提示词。模板里没有它也能用 —— 那表示你自己把语言写死了。" />
+                                            </DockPanel>
+                                        </StackPanel>
+                                    </local:SettingRow>
+
+                                    <local:SettingRow Title="提前翻译"
+                                                      Description="歌词页没开时先去 lrclib 取词翻好；对不上就白花 token，默认关。"
+                                                      Details="歌词页没打开时，按当前曲目去 lrclib.net 取歌词先翻好，打开歌词页即刻就有译文。只有取回的文本与 Apple Music 逐行完全一致才会采用，差一个字就整份作废 —— 因此会有白花的 token，默认关闭。">
+                                        <CheckBox x:Name="PrewarmCheck" Style="{StaticResource Switch}" />
+                                    </local:SettingRow>
+
+                                    <local:SettingRow>
+                                        <DockPanel>
+                                            <Path DockPanel.Dock="Left" Style="{StaticResource GlyphPath}"
+                                                  Data="{StaticResource Glyph.Info}" Stroke="{StaticResource Muted}"
+                                                  Margin="0,2,10,0" />
+                                            <TextBlock Style="{StaticResource RowDescription}"
+                                                       Text="推理型模型会自动关闭思考模式。已经是中文的行、纯语气词与空行不会送翻。&#x0a;译文与原文严格按行号一一对应 —— 任何一行对不上，该行留空而不会错位。" />
+                                        </DockPanel>
+                                    </local:SettingRow>
+                                </local:RowStack>
+                            </Border>
+                        </Expander>
+
+                    </StackPanel>
+                </ScrollViewer>
+
+                <!-- ============ 叠加层（原「外观」） ============ -->
+                <Grid x:Name="PageLook" Visibility="Collapsed">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+
+                    <!-- 预览钉住不滚：往下调字号时还得看得见效果。
+                         节奏照实测的 Apple Music 歌词页（原文 21.6 / 行高 28），不为省地方改间距；
+                         省下来的高度是去掉了「上一句」那一行 —— 译文位置和「允许下压」只跟当前行与下一行有关。 -->
+                    <StackPanel Grid.Row="0" Margin="32,0,32,0">
+                        <Border x:Name="LookModeBanner" Style="{StaticResource InfoBar}" Margin="0,0,0,12"
+                                Visibility="Collapsed">
+                            <DockPanel>
+                                <Button x:Name="SwitchToOverlayButton" DockPanel.Dock="Right"
+                                        Style="{StaticResource Ghost.Small}" Content="切换到叠加层" Margin="12,0,0,0" />
+                                <Path DockPanel.Dock="Left" Style="{StaticResource GlyphPath}" VerticalAlignment="Center"
+                                      Data="{StaticResource Glyph.Info}" Stroke="{StaticResource Muted}" Margin="0,0,9,0" />
+                                <TextBlock Style="{StaticResource RowDescription}" Foreground="{StaticResource Secondary}"
+                                           VerticalAlignment="Center"
+                                           Text="当前是歌词条模式，这页切回叠加层后生效。" />
+                            </DockPanel>
+                        </Border>
+
+                        <Border x:Name="PreviewPlate" Background="#F8F8F8" BorderBrush="{StaticResource Line}"
+                                BorderThickness="1" CornerRadius="{StaticResource Radius.L}" Padding="20,14"
+                                ClipToBounds="True">
+                            <StackPanel>
+                                <TextBlock x:Name="PreviewCurrent" Text="This is the line being sung" FontSize="21.6"
+                                           LineHeight="28" FontWeight="Bold" Foreground="{StaticResource Ink}"
+                                           TextTrimming="CharacterEllipsis" />
+                                <Border x:Name="PreviewGap" Height="2" />
+                                <Border x:Name="PreviewBack" HorizontalAlignment="Left" CornerRadius="6"
+                                        Padding="7,2">
+                                    <TextBlock x:Name="PreviewText" Text="这是正在演唱的那一句" FontSize="18"
+                                               LineHeight="26" />
+                                </Border>
+                                <Border Height="6" />
+                                <TextBlock x:Name="PreviewNext" Text="And the line that follows" FontSize="21.6"
+                                           LineHeight="28" FontWeight="SemiBold" Foreground="#B9B9BE"
+                                           TextTrimming="CharacterEllipsis" />
+                            </StackPanel>
+                        </Border>
+                        <TextBlock x:Name="PreviewNote" Style="{StaticResource Hint}" Margin="2,8,0,8" />
+                    </StackPanel>
+
+                    <ScrollViewer Grid.Row="1" Style="{StaticResource PageScroller}">
+                        <StackPanel Style="{StaticResource PageBody}">
+
+                            <Border Style="{StaticResource Card}" Margin="0,4,0,0">
+                                <local:RowStack>
+                                    <local:SettingRow Title="自适应" Description="字号、明暗与底色浓度跟着歌词页自动调。"
+                                                      Details="字号跟随行高与空档，明暗跟随背景亮度，底色浓度按背景杂乱程度调整。">
+                                        <CheckBox x:Name="AdaptiveCheck" Style="{StaticResource Switch}" />
+                                    </local:SettingRow>
+                                </local:RowStack>
+                            </Border>
+
+                            <!-- 排版：自适应管不着，任何模式下都按这里来 -->
+                            <TextBlock Text="排版" Style="{StaticResource GroupHeader}" />
+                            <Border Style="{StaticResource Card}">
+                                <local:RowStack>
+                                    <local:SettingRow Title="与歌词间距" Description="译文离它上面那一行歌词多远。">
+                                        <local:Stepper x:Name="GapStep" Minimum="0" Maximum="40" Step="1" Decimals="0" Suffix="px" />
+                                    </local:SettingRow>
+                                    <local:SettingRow Title="允许下压" Description="译文最多可以遮住下一行多高。"
+                                                      Details="单位都是物理像素。「允许下压」是译文可以越过行间空档、遮住下一行的最大高度。">
+                                        <local:Stepper x:Name="OverflowStep" Minimum="0" Maximum="60" Step="2" Decimals="0" Suffix="px" />
+                                    </local:SettingRow>
+                                    <local:SettingRow Title="最多行数" Description="译文太长时最多折成几行。">
+                                        <local:Stepper x:Name="MaxLinesStep" Minimum="1" Maximum="4" Step="1" Decimals="0" Suffix="行" />
+                                    </local:SettingRow>
+                                    <local:SettingRow Title="圆角" Description="译文底色的圆角。">
+                                        <local:Stepper x:Name="RadiusStep" Minimum="0" Maximum="24" Step="1" Decimals="0" Suffix="px" />
+                                    </local:SettingRow>
+                                </local:RowStack>
+                            </Border>
+
+                            <!-- 字体：自适应只管字号，字体本身任何模式下都听这里的 -->
+                            <TextBlock Text="字体" Style="{StaticResource GroupHeader}" />
+                            <Border Style="{StaticResource Card}">
+                                <local:RowStack>
+                                    <local:SettingRow Title="字体" Stacked="True" Description="只列出本机已装的字体。"
+                                                      Details="下拉里只列出本机已装的字体，挑好的在前、其余按名字排在后面。书法类字体多数随 Office 或字体包安装；它们笔画细、装饰多，压在专辑封面上时建议同时打开描边。">
+                                        <ComboBox x:Name="FontCombo" Style="{StaticResource Field.Combo}" IsEditable="True"
+                                                  AutomationProperties.Name="字体">
+                                            <ComboBox.ItemTemplate>
+                                                <DataTemplate>
+                                                    <Grid MinWidth="200">
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="*" />
+                                                            <ColumnDefinition Width="Auto" />
+                                                        </Grid.ColumnDefinitions>
+                                                        <!-- 用字体自己渲染自己的名字，选之前就知道长什么样 -->
+                                                        <TextBlock Text="{Binding Display}"
+                                                                   FontFamily="{Binding Family}" FontSize="14.5"
+                                                                   VerticalAlignment="Center" />
+                                                        <Border Grid.Column="1" Margin="10,0,0,0" Padding="5,1"
+                                                                CornerRadius="4" Background="#F2EFEA"
+                                                                VerticalAlignment="Center"
+                                                                Visibility="{Binding IsArt, Converter={StaticResource BoolToVis}}">
+                                                            <TextBlock Text="艺术字" FontSize="10.5"
+                                                                       Foreground="#7A5E36" />
+                                                        </Border>
+                                                    </Grid>
+                                                </DataTemplate>
+                                            </ComboBox.ItemTemplate>
+                                        </ComboBox>
+                                    </local:SettingRow>
+                                    <local:SettingRow Title="字重">
+                                        <Border Style="{StaticResource SegmentTrack}" Width="264">
+                                            <UniformGrid Rows="1">
+                                                <RadioButton x:Name="WeightNormal" Style="{StaticResource Segment}"
+                                                             GroupName="Weight" Content="常规" />
+                                                <RadioButton x:Name="WeightMedium" Style="{StaticResource Segment}"
+                                                             GroupName="Weight" Content="中等" />
+                                                <RadioButton x:Name="WeightSemiBold" Style="{StaticResource Segment}"
+                                                             GroupName="Weight" Content="半粗" />
+                                                <RadioButton x:Name="WeightBold" Style="{StaticResource Segment}"
+                                                             GroupName="Weight" Content="加粗" />
+                                            </UniformGrid>
+                                        </Border>
+                                    </local:SettingRow>
+                                    <local:SettingRow Title="描边" Description="文字外加一圈反色柔光，压在封面上更清楚。">
+                                        <CheckBox x:Name="OutlineCheck" Style="{StaticResource Switch}" />
+                                    </local:SettingRow>
+                                </local:RowStack>
+                            </Border>
+
+                            <!-- 配色与字号：自适应开着时由程序算 —— 整块禁用、压暗而不是藏起来，值仍然看得见。
+                                 压暗只由 SettingRow 模板的禁用态做一次（0.45），外层别再设 Opacity。 -->
+                            <Grid Margin="2,24,0,8">
+                                <TextBlock Text="配色与字号" Style="{StaticResource GroupHeader}" Margin="0" />
+                                <TextBlock x:Name="ManualNote" Text="自适应开启时由程序接管" Style="{StaticResource Hint}"
+                                           HorizontalAlignment="Right" VerticalAlignment="Bottom" />
+                            </Grid>
+                            <Border x:Name="ManualBlock" Style="{StaticResource Card}">
+                                <local:RowStack>
+                                    <local:SettingRow Title="字号">
+                                        <local:Stepper x:Name="FontSizeStep" Minimum="8" Maximum="48" Step="1" Decimals="0" Suffix="px" />
+                                    </local:SettingRow>
+                                    <local:SettingRow Title="底色浓度">
+                                        <local:Stepper x:Name="OpacityStep" Minimum="0" Maximum="1" Step="0.05" Decimals="2" />
+                                    </local:SettingRow>
+                                    <local:SettingRow Title="文字颜色" Description="#AARRGGBB 或 #RRGGBB">
+                                        <Grid Width="136">
+                                            <TextBox x:Name="TextColorBox" Style="{StaticResource Field}" Padding="10,0,32,0"
+                                                     AutomationProperties.Name="文字颜色" />
+                                            <Border x:Name="TextColorChip" Width="14" Height="14" CornerRadius="4"
+                                                    HorizontalAlignment="Right" Margin="0,0,10,0" VerticalAlignment="Center"
+                                                    BorderBrush="#33000000" BorderThickness="1" IsHitTestVisible="False" />
+                                        </Grid>
+                                    </local:SettingRow>
+                                    <local:SettingRow Title="底色">
+                                        <Grid Width="136">
+                                            <TextBox x:Name="BackColorBox" Style="{StaticResource Field}" Padding="10,0,32,0"
+                                                     AutomationProperties.Name="底色" />
+                                            <Border x:Name="BackColorChip" Width="14" Height="14" CornerRadius="4"
+                                                    HorizontalAlignment="Right" Margin="0,0,10,0" VerticalAlignment="Center"
+                                                    BorderBrush="#33000000" BorderThickness="1" IsHitTestVisible="False" />
+                                        </Grid>
+                                    </local:SettingRow>
+                                </local:RowStack>
+                            </Border>
+
+                            <!-- 移交规则只和叠加层有关，原来放在「快捷键与行为」页底，第一屏正好切掉一半。 -->
+                            <TextBlock Text="位置" Style="{StaticResource GroupHeader}" />
+                            <Border Style="{StaticResource Card}">
+                                <local:RowStack>
+                                    <local:SettingRow Title="主窗口与迷你播放器" Description="译文只出现在先打开歌词页的那一处。"
+                                                      Details="主窗口和迷你播放器同时开着歌词页时，译文只出现在先打开的那一处。那一处最小化或关掉歌词页，才立刻交给另一处。" />
+                                </local:RowStack>
+                            </Border>
+
+                        </StackPanel>
+                    </ScrollViewer>
+                </Grid>
+
+                <!-- ============ 歌词条 ============ -->
+                <ScrollViewer x:Name="PageBar" Style="{StaticResource PageScroller}" Visibility="Collapsed">
+                    <StackPanel Style="{StaticResource PageBody}">
+
+                        <!-- 不生效时给一条说明，**不把整页压灰**：用户可能就是想先调好再切过去。 -->
+                        <Border x:Name="BarModeBanner" Style="{StaticResource InfoBar}" Margin="0,0,0,12"
+                                Visibility="Collapsed">
+                            <DockPanel>
+                                <Button x:Name="SwitchToBarButton" DockPanel.Dock="Right"
+                                        Style="{StaticResource Ghost.Small}" Content="切换到歌词条" Margin="12,0,0,0" />
+                                <Path DockPanel.Dock="Left" Style="{StaticResource GlyphPath}" VerticalAlignment="Center"
+                                      Data="{StaticResource Glyph.Info}" Stroke="{StaticResource Muted}" Margin="0,0,9,0" />
+                                <TextBlock Style="{StaticResource RowDescription}" Foreground="{StaticResource Secondary}"
+                                           VerticalAlignment="Center"
+                                           Text="当前是叠加层模式，这页的外观与窗口设置切到歌词条后生效；「效果」里的「读取 Apple Music 的段落标注」「边听边记住歌曲结构」打开之后两种形态下都会工作。" />
+                            </DockPanel>
+                        </Border>
+
+                        <local:BarPreview x:Name="BarPreviewBox" />
+                        <TextBlock Style="{StaticResource Hint}" Margin="2,8,0,0"
+                                   Text="示意图，按默认尺寸 460×148 画；真的歌词条可拖宽，颜色跟着封面走。" />
+
+                        <TextBlock Text="外观" Style="{StaticResource GroupHeader}" />
+                        <Border Style="{StaticResource Card}">
+                            <local:RowStack>
+                                <local:SettingRow Title="背景">
+                                    <local:SettingRow.Note>
+                                        <TextBlock x:Name="BackdropHint" Style="{StaticResource RowDescription}" />
+                                    </local:SettingRow.Note>
+                                    <Border Style="{StaticResource SegmentTrack}" Width="264">
+                                        <UniformGrid Rows="1">
+                                            <RadioButton x:Name="BackdropCover" Style="{StaticResource Segment}"
+                                                         GroupName="Backdrop" Content="封面渐变" />
+                                            <RadioButton x:Name="BackdropAcrylic" Style="{StaticResource Segment}"
+                                                         GroupName="Backdrop" Content="亚克力" />
+                                            <RadioButton x:Name="BackdropSolid" Style="{StaticResource Segment}"
+                                                         GroupName="Backdrop" Content="纯色" />
+                                        </UniformGrid>
+                                    </Border>
+                                </local:SettingRow>
+                                <local:SettingRow Title="字号">
+                                    <local:Stepper x:Name="BarFontStep" Minimum="11" Maximum="40" Step="1" Decimals="0" Suffix="px" />
+                                </local:SettingRow>
+                                <local:SettingRow x:Name="BarRadiusGroup" Title="圆角">
+                                    <local:Stepper x:Name="BarRadiusStep" Minimum="0" Maximum="32" Step="1" Decimals="0" Suffix="px" />
+                                </local:SettingRow>
+                                <local:SettingRow Title="不透明度">
+                                    <local:Stepper x:Name="BarOpacityStep" Minimum="0.3" Maximum="1" Step="0.05" Decimals="2" />
+                                </local:SettingRow>
+                            </local:RowStack>
+                        </Border>
+
+                        <TextBlock Text="效果" Style="{StaticResource GroupHeader}" />
+                        <Border Style="{StaticResource Card}">
+                            <local:RowStack>
+                                <local:SettingRow Title="频谱" Description="只听 Apple Music 放出来的声音；不录音、不存盘。"
+                                                  Details="底部随音乐跳的频谱，左低频右高频。它靠读取 Apple Music 正在放的声音来算高度 —— 不录音、不存盘、不上传。Windows 11 上只听 Apple Music 自己，别的程序出声不影响；读不到时（较老的 Windows、或者找不到 Apple Music 出声的进程）退回读整个系统的声音，那时别的程序出声柱子也会跳。在系统音量合成器里把 Apple Music 调小或静音，柱子跟着变小或不动。">
+                                    <CheckBox x:Name="BarSpectrumCheck" Style="{StaticResource Switch}" />
+                                </local:SettingRow>
+
+                                <!-- 样式。关掉频谱时整行变灰，不留一组调了没反应的控件。
+                                     名字本身看不出长什么样（「示波轮廓」？），所以每一块都画一张缩略图。 -->
+                                <local:SettingRow x:Name="SpectrumStyleGroup" Title="样式" Stacked="True">
+                                    <local:SettingRow.Note>
+                                        <TextBlock x:Name="SpectrumStyleHint" Style="{StaticResource RowDescription}" />
+                                    </local:SettingRow.Note>
+                                    <UniformGrid Rows="1" Margin="0,0,-8,0">
+                                        <RadioButton x:Name="SpectrumHorizon" Style="{StaticResource Tile}"
+                                                     GroupName="SpectrumStyle" Content="地平线光栅"
+                                                     Tag="{x:Static local:BarSpectrumStyle.Horizon}" />
+                                        <RadioButton x:Name="SpectrumMirror" Style="{StaticResource Tile}"
+                                                     GroupName="SpectrumStyle" Content="镜像波形"
+                                                     Tag="{x:Static local:BarSpectrumStyle.Mirror}" />
+                                        <RadioButton x:Name="SpectrumMatrix" Style="{StaticResource Tile}"
+                                                     GroupName="SpectrumStyle" Content="点阵"
+                                                     Tag="{x:Static local:BarSpectrumStyle.Matrix}" />
+                                        <RadioButton x:Name="SpectrumContour" Style="{StaticResource Tile}"
+                                                     GroupName="SpectrumStyle" Content="示波轮廓"
+                                                     Tag="{x:Static local:BarSpectrumStyle.Contour}" />
+                                        <RadioButton x:Name="SpectrumLegacy" Style="{StaticResource Tile}"
+                                                     GroupName="SpectrumStyle" Content="Legacy"
+                                                     Tag="{x:Static local:BarSpectrumStyle.Legacy}" />
+                                    </UniformGrid>
+                                </local:SettingRow>
+
+                                <local:SettingRow Title="副歌发光" Description="唱到副歌时，这一句变成红色霓虹灯管，跟着底鼓涌亮。"
+                                                  Details="副歌优先按 Apple Music 本机缓存里的段落标注来认（见下面那一项）；没有标注的歌，从这首歌自己的原文里找重复得最多的那一段，有段落边界时对齐到段落上。发光本身不联网；段落结构、和声轮廓存不存盘由下面两项各自决定。唱到副歌时，当前这一句的原文与译文变成红色霓虹灯管：通电时闪两下再亮稳，光从笔画往外发、漫在后面；平时稍暗，每一下底鼓涌亮一下，离开副歌时带着余温熄灭。逐字歌词（Apple Music 唱到哪个字哪个字变深的那种）上，灯管也跟着唱：这一句先亮一半，唱到的字一个个涌到全亮；每个字的起止来自下面那一项读到的本机缓存，只在内存里，从这一句出现在歌词条上的那一刻起算，只会比 Apple Music 晚、不会抢先。跟底鼓靠放歌时读取 Apple Music 正在放的声音（与「跟着音乐的动效」同一路，只听 Apple Music，读不到时退回整个系统的混音），只算「这一刻有没有底鼓、多强」，并顺着估出拍子（只在内存里留最近 6 秒、每 10 毫秒一个「涨了多少」的数，拍点附近更容易认出底鼓），不存声音、不落盘、不进日志；暂停时、系统关了「动画效果」时不跟、也不为它读。只在歌词条模式下出现；实时的行与「≈」推算的行都会亮。">
+                                    <CheckBox x:Name="BarChorusGlowCheck" Style="{StaticResource Switch}" />
+                                </local:SettingRow>
+
+                                <local:SettingRow Title="日文歌标罗马音" Description="日文歌的原文每个词头上标出罗马音。"
+                                                  Details="读音优先用 Apple Music 自己的罗马音：歌词页开着时就是原文底下那一行；歌词页关着时从它的本机歌词缓存里读（要开着下面的「读取 Apple Music 的段落标注」），只留在内存里、不存盘。把原文按词切开，每个词头上标它那一段，原文的字一个不改；某一句分不到每个词上时，这一句的罗马音整条放在原文上方。Apple 没给罗马音的歌用 Windows 自带的日文分词，不联网、不用另装东西 —— 那时歌里的特殊读法（比如「運命」唱作さだめ）会按字典读法标，可能和实际唱的不一样。只标含假名的日文歌，歌里的英文句子不标。标的时候原文头上多一条，窗口矮的时候曲名先收起来（「喜爱」星挪到原文末尾）。只在歌词条模式下出现。">
+                                    <CheckBox x:Name="BarRomajiCheck" Style="{StaticResource Switch}" />
+                                </local:SettingRow>
+
+                                <!-- 详细说明里「不另外读取或保存声音」那一句是这个开关的知情说明：
+                                     鼓点只从已经显示的频谱高度里认，环回样本没有新用途。别删。 -->
+                                <local:SettingRow Title="跟着音乐的动效" Description="封面在底下流动、跟着底鼓往下一踩，鼓点从频谱迸出火星。"
+                                                  Details="歌词条上放歌时一直都有，有没有歌词都一样；歌词换行的粒子与副歌红光照旧叠在上面。封面只跟底鼓：放歌时会单独听 Apple Music 正在放的声音（和频谱同一路：只听 Apple Music，读不到时退回整个系统的声音），只看 35–130Hz 这一段有没有突然变响，算出「这一刻有没有底鼓、多强」就丢掉，并顺着估出拍子（拍点附近更容易认出底鼓），不保存声音、不写进日志。火星从频谱柱子的高度里认，关掉频谱时没有火星，封面照样跟底鼓。暂停时收起、不听；系统关掉「动画效果」时不飘、不踩、不迸火星，也不为它听声音。背景选「纯色」或「亚克力」时没有流动的封面，只有封面跟底鼓与火星。">
+                                    <CheckBox x:Name="BarInstrumentalCheck" Style="{StaticResource Switch}" />
+                                </local:SettingRow>
+
+                                <!-- 不属于「外观」：恢复默认不动它（RestoreBarDefaults 只走 LoadBarLook）。
+                                     详细说明里的几句（只读这两种文件、只存标签与时刻、罗马音不存盘、约四分之一、可能随更新消失、可能超出服务条款）
+                                     是这个开关的一部分，别删。 -->
+                                <local:SettingRow Title="读取 Apple Music 的段落标注"
+                                                  Description="只读本机缓存里的歌词文件，副歌标得更准；不联网"
+                                                  Details="只读取 Apple Music 本机缓存里名字以 ttmlLyrics 或 syllable-lyrics 开头的歌词文件（Apple Music 2026 年 11 月的更新之后只写后一种），只读、不修改，也不上传任何东西；同一目录里的搜索记录、推荐等其它文件一概不打开。叠加层与歌词条两种形态下都会读。只把每一行属于哪一段（主歌 / 副歌 / 桥段…）和每一行的起止时刻存进本机 cache.db，不存歌词；文件里 Apple 给的日文罗马音、逐字歌词里每个字的起止时刻只在内存里，拿来给歌词条标读音、让副歌灯管跟着唱到的字亮，不存盘；起止时刻在下面那一项开着时用来补离线时间轴。Apple 自己的段落标注是可选的，大约四分之一的歌才有；没有标注的歌照旧从原文里认副歌。这种缓存格式没有公开文档，Apple Music 某次更新之后可能就读不到了。这是在读别的应用的私有缓存，可能超出 Apple 服务条款预期的用法，所以默认关着，要不要打开由你自己决定。">
+                                    <CheckBox x:Name="ReadAppleCacheCheck" Style="{StaticResource Switch}" />
+                                </local:SettingRow>
+
+                                <!-- 同样不属于「外观」。依赖上一项：上一项关着时整行禁用（code-behind 的 UpdateAppleTimingRow，
+                                     只设 IsEnabled、不设 Opacity —— SettingRow 自己会压暗一次）。
+                                     详细说明里「只在歌词页关着时、学到的优先、宁可晚、不存盘、带 ≈」几句是这个开关的知情说明，别删。 -->
+                                <local:SettingRow x:Name="AppleTimingRow" Title="用段落标注里的时刻补时间轴"
+                                                  Description="没听完的歌，歌词页关着也能接着走；宁可晚一点换行"
+                                                  Details="歌词页关着、按听过的档案推算时，学到的时间轴有空缺的地方，用同一份 Apple Music 缓存里每一行的起点补上 —— 一首没开着歌词页听完的歌，只要缓存里那份歌词与听到的逐字逐行完全相同，也能离线接着走。自己学到的时刻永远优先，越听越准；补上的时刻会故意往后挪一点（大约晚零点五秒换行），宁可晚、不会抢在歌手前面；学到的时刻里比 Apple 的早好几秒的那种明显错值也不再采用。补出来的时刻不存盘，界面上照样带「≈」。只在上面那一项开着时生效。">
+                                    <CheckBox x:Name="AppleTimingCheck" Style="{StaticResource Switch}" />
+                                </local:SettingRow>
+
+                                <!-- 同样不属于「外观」：恢复默认不动它。详细说明里的每一句（只存 12 个音级与整体音量、从不存声音、
+                                     恢复不出人声或歌词、只在本机、哪两个按钮会删、要听完一遍、读的是谁的声音、现在只记不改发光）
+                                     都是这个开关的知情说明，别删。 -->
+                                <local:SettingRow Title="边听边记住歌曲结构"
+                                                  Description="从播放的声音里记下和声轮廓，认出换了词的副歌"
+                                                  Details="放歌时读取 Apple Music 正在放的声音，叠加层与歌词条两种形态下都会读，每秒记 10 次、每次记 12 个音级（do re mi 那 12 个音）各有多强和这一下的整体音量，每首歌约 30 KB，存在本机 cache.db。从不保存声音本身，从这些数字里也还原不出人声或歌词。不联网、不上传；「清除译文缓存」和「清空歌词档案」都会把它一起删掉。一首歌要完整听过一遍才会记下来。只听 Apple Music 自己；读不到时（较老的 Windows 等）退回整个系统的声音，那时其它程序同时出声会混进去。现在还在评估：只记录、先不改变副歌发光。">
+                                    <CheckBox x:Name="LearnStructureCheck" Style="{StaticResource Switch}" />
+                                </local:SettingRow>
+                            </local:RowStack>
+                        </Border>
+
+                        <TextBlock Text="窗口" Style="{StaticResource GroupHeader}" />
+                        <Border Style="{StaticResource Card}">
+                            <local:RowStack>
+                                <local:SettingRow Title="锁定位置" Description="除了右上角那颗锁，点击都会穿透到底下的窗口。"
+                                                  Details="锁定后除了右上角那颗锁，点击都会穿透到底下的窗口。摆好位置就不会再被误拖，而解锁随时点那颗锁就行（托盘和热键也可以）。">
+                                    <CheckBox x:Name="BarLockCheck" Style="{StaticResource Switch}" />
+                                </local:SettingRow>
+                                <local:SettingRow Title="悬停才出控制条"
+                                                  Description="平时只有内容，鼠标移上去才浮出「锁定 / 设置 / 关闭」。">
+                                    <CheckBox x:Name="BarHoverCheck" Style="{StaticResource Switch}" />
+                                </local:SettingRow>
+                                <local:SettingRow Title="没在播放时自动隐藏" Description="暂停或没有曲目时整条淡出；开了可能找不到窗口。"
+                                                  Details="暂停或没有曲目时整条淡出，恢复播放再淡入。默认关着 —— 歌词条平时就该一直在，开了它的话，没在放歌时你会找不到这个窗口。">
+                                    <CheckBox x:Name="BarAutoHideCheck" Style="{StaticResource Switch}" />
+                                </local:SettingRow>
+                            </local:RowStack>
+                        </Border>
+
+                        <TextBlock Text="离线歌词" Style="{StaticResource GroupHeader}" />
+                        <Border Style="{StaticResource Card}">
+                            <local:RowStack>
+                                <!-- AppSettings.BarOfflineLyrics 的注释要求「说明文字是这个开关的一部分，别删」：
+                                     一行摘要里保住最要紧的那件事（原文会存在本机），全文在「详细」里一字没动。 -->
+                                <local:SettingRow Title="歌词页关闭时继续显示歌词"
+                                                  Description="按听过时学到的时间轴接着走；听过的歌词原文会存在本机。"
+                                                  Details="Apple Music 收起来之后，按这首歌听过时学到的时间轴接着往下走。开启后，你听过的歌词原文会存在本机 cache.db，用于这件事。没听过的歌不会有词。">
+                                    <CheckBox x:Name="BarOfflineCheck" Style="{StaticResource Switch}" />
+                                </local:SettingRow>
+                                <local:SettingRow Title="歌词档案">
+                                    <local:SettingRow.Description>
+                                        <TextBlock x:Name="BarArchiveCountText" Style="{StaticResource RowDescription}" />
+                                    </local:SettingRow.Description>
+                                    <Button x:Name="ManageArchiveButton" Style="{StaticResource LinkButton}"
+                                            Content="在「诊断与数据」里管理" />
+                                </local:SettingRow>
+                            </local:RowStack>
+                        </Border>
+
+                        <Expander Style="{StaticResource Advanced}" Header="高级">
+                            <Border Style="{StaticResource Card}">
+                                <local:RowStack>
+                                    <local:SettingRow Title="用 lrclib 的时间戳加速"
+                                                      Description="与 Apple Music 逐行相同时借它的时间戳；会发曲名、艺人、专辑、时长。"
+                                                      Details="不开这个，时间轴只能靠开着歌词页把歌听完，一首一首地学。开了之后，只要 lrclib 上那份歌词与 Apple Music 显示的逐行完全相同，就直接采用它的时间戳 —— 差一行、差一个字就整份不用。歌词文本始终来自 Apple Music，lrclib 的字不会被显示也不会存盘。会把曲名、艺人、专辑、时长发给 lrclib.net。">
+                                        <CheckBox x:Name="BarSeedTimelineCheck" Style="{StaticResource Switch}" />
+                                    </local:SettingRow>
+                                    <local:SettingRow Title="时间轴微调" Description="负数让歌词提前。"
+                                                      Details="学到的时间轴会比实际略晚。负数让歌词提前。默认 0 —— 晚一点听不出来，早一行当场就看得出。">
+                                        <local:Stepper x:Name="BarOffsetStep" Minimum="-2000" Maximum="2000" Step="50" Decimals="0" Suffix="ms" />
+                                    </local:SettingRow>
+                                    <local:SettingRow Title="后台托管 Apple Music（实验）"
+                                                      Description="最小化时藏到屏幕外、替你开着歌词页；只在歌词条模式下生效。"
+                                                      Details="不用再手动开歌词页：Apple Music 最小化时，改为藏到屏幕外并替你打开歌词页，歌词条就一直是实时的。点任务栏图标或 Alt+Tab 切过去，它会回到原位。关掉这一项、切回叠加层或退出本程序时，它会被还成最小化。">
+                                        <CheckBox x:Name="BarCustodyCheck" Style="{StaticResource Switch}" />
+                                    </local:SettingRow>
+                                </local:RowStack>
+                            </Border>
+                        </Expander>
+
+                    </StackPanel>
+                </ScrollViewer>
+
+                <!-- ============ 快捷键 ============ -->
+                <ScrollViewer x:Name="PageBehavior" Style="{StaticResource PageScroller}" Visibility="Collapsed">
+                    <StackPanel Style="{StaticResource PageBody}">
+
+                        <!-- 提示放在最上面：默认一个都不绑，用户得先看见怎么绑；注册失败也写在这里（琥珀色）。
+                             文字必须与 code-behind 的 HotkeyIdleNote 逐字相同。 -->
+                        <TextBlock x:Name="HotkeyNote" Style="{StaticResource Hint}" Margin="2,0,0,0"
+                                   Text="点输入框然后按下想用的组合键；Esc 清除。默认一个都不绑定 —— 全局热键会抢占其它程序的键位，所以由你自己决定用哪个。" />
+
+                        <!-- 五个都是「录制器」：只读 TextBox，靠 PreviewKeyDown 把实际按下的组合键写进去。
+                             ContextMenu 置空是有意的 —— 粘贴进来的文本绕开了录制这条路径。
+                             已绑定时显示 keycap（*Keys），右端的 × 清除（*Clear）；
+                             录制中 / 未绑定时由覆盖层（*Overlay）盖住。 -->
+                        <TextBlock Text="通用" Style="{StaticResource GroupHeader}" Margin="2,20,0,8" />
+                        <Border Style="{StaticResource Card}">
+                            <local:RowStack>
+                                <local:SettingRow Title="切换译文显示">
+                                    <Grid>
+                                        <TextBox x:Name="HotkeyToggleBox" Style="{StaticResource HotkeyField}"
+                                                 ContextMenu="{x:Null}" AutomationProperties.Name="切换译文显示的快捷键" />
+                                        <StackPanel x:Name="HotkeyToggleKeys" Style="{StaticResource HotkeyKeys}" />
+                                        <Border x:Name="HotkeyToggleOverlay" Style="{StaticResource HotkeyOverlay}">
+                                            <TextBlock x:Name="HotkeyToggleOverlayText" Style="{StaticResource HotkeyOverlayText}" />
+                                        </Border>
+                                        <Button x:Name="HotkeyToggleClear" Style="{StaticResource ClearButton}" Visibility="Collapsed" />
+                                    </Grid>
+                                </local:SettingRow>
+                                <local:SettingRow Title="重译当前曲">
+                                    <Grid>
+                                        <TextBox x:Name="HotkeyRetranslateBox" Style="{StaticResource HotkeyField}"
+                                                 ContextMenu="{x:Null}" AutomationProperties.Name="重译当前曲的快捷键" />
+                                        <StackPanel x:Name="HotkeyRetranslateKeys" Style="{StaticResource HotkeyKeys}" />
+                                        <Border x:Name="HotkeyRetranslateOverlay" Style="{StaticResource HotkeyOverlay}">
+                                            <TextBlock x:Name="HotkeyRetranslateOverlayText" Style="{StaticResource HotkeyOverlayText}" />
+                                        </Border>
+                                        <Button x:Name="HotkeyRetranslateClear" Style="{StaticResource ClearButton}" Visibility="Collapsed" />
+                                    </Grid>
+                                </local:SettingRow>
+                                <local:SettingRow Title="打开设置">
+                                    <Grid>
+                                        <TextBox x:Name="HotkeySettingsBox" Style="{StaticResource HotkeyField}"
+                                                 ContextMenu="{x:Null}" AutomationProperties.Name="打开设置的快捷键" />
+                                        <StackPanel x:Name="HotkeySettingsKeys" Style="{StaticResource HotkeyKeys}" />
+                                        <Border x:Name="HotkeySettingsOverlay" Style="{StaticResource HotkeyOverlay}">
+                                            <TextBlock x:Name="HotkeySettingsOverlayText" Style="{StaticResource HotkeyOverlayText}" />
+                                        </Border>
+                                        <Button x:Name="HotkeySettingsClear" Style="{StaticResource ClearButton}" Visibility="Collapsed" />
+                                    </Grid>
+                                </local:SettingRow>
+                            </local:RowStack>
+                        </Border>
+
+                        <TextBlock Text="歌词条" Style="{StaticResource GroupHeader}" />
+                        <Border Style="{StaticResource Card}">
+                            <local:RowStack>
+                                <local:SettingRow Title="切换歌词条 / 叠加">
+                                    <Grid>
+                                        <TextBox x:Name="HotkeyBarBox" Style="{StaticResource HotkeyField}"
+                                                 ContextMenu="{x:Null}" AutomationProperties.Name="切换歌词条与叠加的快捷键" />
+                                        <StackPanel x:Name="HotkeyBarKeys" Style="{StaticResource HotkeyKeys}" />
+                                        <Border x:Name="HotkeyBarOverlay" Style="{StaticResource HotkeyOverlay}">
+                                            <TextBlock x:Name="HotkeyBarOverlayText" Style="{StaticResource HotkeyOverlayText}" />
+                                        </Border>
+                                        <Button x:Name="HotkeyBarClear" Style="{StaticResource ClearButton}" Visibility="Collapsed" />
+                                    </Grid>
+                                </local:SettingRow>
+                                <local:SettingRow Title="锁定歌词条">
+                                    <Grid>
+                                        <TextBox x:Name="HotkeyLockBox" Style="{StaticResource HotkeyField}"
+                                                 ContextMenu="{x:Null}" AutomationProperties.Name="锁定歌词条的快捷键" />
+                                        <StackPanel x:Name="HotkeyLockKeys" Style="{StaticResource HotkeyKeys}" />
+                                        <Border x:Name="HotkeyLockOverlay" Style="{StaticResource HotkeyOverlay}">
+                                            <TextBlock x:Name="HotkeyLockOverlayText" Style="{StaticResource HotkeyOverlayText}" />
+                                        </Border>
+                                        <Button x:Name="HotkeyLockClear" Style="{StaticResource ClearButton}" Visibility="Collapsed" />
+                                    </Grid>
+                                </local:SettingRow>
+                            </local:RowStack>
+                        </Border>
+
+                        <Expander Style="{StaticResource Advanced}" Header="高级">
+                            <Border Style="{StaticResource Card}">
+                                <local:RowStack>
+                                    <local:SettingRow Title="监听歌词区域点击"
+                                                      Description="点歌词跳转时译文立刻跟上；只判断点在哪，不记录输入。重启后生效。"
+                                                      Details="装一个全局低级鼠标钩子，只判断点击是否落在歌词面板内，不记录任何输入内容。关掉仍能跟随，但点歌词跳转的响应会慢一拍。">
+                                        <CheckBox x:Name="MouseHookCheck" Style="{StaticResource Switch}" />
+                                    </local:SettingRow>
+                                </local:RowStack>
+                            </Border>
+                        </Expander>
+
+                    </StackPanel>
+                </ScrollViewer>
+
+                <!-- ============ 诊断与数据 ============ -->
+                <ScrollViewer x:Name="PageDiag" Style="{StaticResource PageScroller}" Visibility="Collapsed">
+                    <StackPanel Style="{StaticResource PageBody}">
+
+                        <!-- 先说能查出什么，再给按钮；结果区平时不占地方（原来是一块 130 高的空灰框）。 -->
+                        <Border Style="{StaticResource Card}">
+                            <local:RowStack>
+                                <local:SettingRow Title="结构诊断" Description="检查 Apple Music 的窗口与歌词页此刻的状态。"
+                                                  Details="诊断能立刻分辨三种情况：找不到 Apple Music 窗口、歌词页没打开、控件结构变了（Apple Music 更新后可能发生）。第三种把结果发出来，改一下选择器就行。">
+                                    <Button x:Name="DiagnoseButton" Style="{StaticResource Ghost}" Content="运行诊断" />
+                                </local:SettingRow>
+                                <local:SettingRow x:Name="DiagnosticsRow" Visibility="Collapsed">
+                                    <Border Style="{StaticResource WellBox}">
+                                        <TextBlock x:Name="DiagnosticsText" FontSize="{StaticResource Type.Caption}" LineHeight="20"
+                                                   Foreground="{StaticResource Secondary}" TextWrapping="Wrap"
+                                                   Text="点「运行诊断」检查当前 Apple Music 的窗口与歌词页状态。" />
+                                    </Border>
+                                </local:SettingRow>
+                            </local:RowStack>
+                        </Border>
+
+                        <!-- 存储清理原来散在两页（译文缓存在诊断页、歌词档案在歌词条页），而且都不可撤销、没有确认。 -->
+                        <TextBlock Text="存储" Style="{StaticResource GroupHeader}" />
+                        <Border Style="{StaticResource Card}">
+                            <local:RowStack>
+                                <local:SettingRow Title="译文缓存">
+                                    <local:SettingRow.Description>
+                                        <TextBlock x:Name="CacheCountText" Style="{StaticResource RowDescription}" />
+                                    </local:SettingRow.Description>
+                                    <Button x:Name="ClearCacheButton" Style="{StaticResource Ghost}" Content="清除…" />
+                                </local:SettingRow>
+                                <local:SettingRow Title="歌词档案">
+                                    <local:SettingRow.Description>
+                                        <TextBlock x:Name="ArchiveCountText" Style="{StaticResource RowDescription}" />
+                                    </local:SettingRow.Description>
+                                    <Button x:Name="ClearArchiveButton" Style="{StaticResource Ghost}" Content="清空…" />
+                                </local:SettingRow>
+                            </local:RowStack>
+                        </Border>
+                        <TextBlock Style="{StaticResource Hint}" Margin="2,8,0,0"
+                                   Text="清除译文缓存时，已学到的时间轴、歌词档案、段落结构与和声轮廓会一起删掉（它们存在同一个库里）；清空歌词档案删原文和从听过的歌里记下的段落结构、和声轮廓，不动译文。两者都不可撤销；用量统计不受影响。" />
+
+                        <TextBlock Text="翻译用量" Style="{StaticResource GroupHeader}" />
+                        <Border Style="{StaticResource Card}">
+                            <local:RowStack>
+                                <local:SettingRow Title="累计">
+                                    <local:SettingRow.Description>
+                                        <TextBlock x:Name="UsageText" Style="{StaticResource RowDescription}" Text="尚无记录。" />
+                                    </local:SettingRow.Description>
+                                    <Button x:Name="ClearUsageButton" Style="{StaticResource Ghost}" Content="清零" />
+                                </local:SettingRow>
+                            </local:RowStack>
+                        </Border>
+                        <Expander Style="{StaticResource Advanced}" Header="单价" Margin="0,12,0,0">
+                            <StackPanel>
+                                <Border Style="{StaticResource Card}">
+                                    <local:RowStack>
+                                        <local:SettingRow Title="输入单价" Description="元 / 百万 token">
+                                            <local:Stepper x:Name="PriceInStep" Minimum="0" Maximum="10000" Step="0.5" Decimals="2" Suffix="元" />
+                                        </local:SettingRow>
+                                        <local:SettingRow Title="输出单价" Description="元 / 百万 token">
+                                            <local:Stepper x:Name="PriceOutStep" Minimum="0" Maximum="10000" Step="0.5" Decimals="2" Suffix="元" />
+                                        </local:SettingRow>
+                                    </local:RowStack>
+                                </Border>
+                                <TextBlock Style="{StaticResource Hint}" Margin="2,8,0,0"
+                                           Text="单价单位是「元 / 百万 token」，默认按 DeepSeek 公布价预填。官方调价后这里不会自动更新，自己改。本机 Ollama 不计费。" />
+                            </StackPanel>
+                        </Expander>
+
+                        <TextBlock Text="日志" Style="{StaticResource GroupHeader}" />
+                        <Border Style="{StaticResource Card}">
+                            <local:RowStack>
+                                <local:SettingRow Title="记录诊断日志" Description="Apple Music 一更新就可能失灵，那时日志是唯一线索。"
+                                                  Details="建议保持开启。Apple Music 一更新就可能全盘失灵，那时日志是唯一线索。单个文件超过 2MB 自动轮转。">
+                                    <CheckBox x:Name="LogEnabledCheck" Style="{StaticResource Switch}" />
+                                </local:SettingRow>
+                                <local:SettingRow Title="日志文件"
+                                                  Description="日志只记录行数、指纹与像素统计，从不写入任何歌词或译文内容。">
+                                    <local:SettingRow.Note>
+                                        <TextBox x:Name="LogPathText" Style="{StaticResource SelectableText}"
+                                                 AutomationProperties.Name="日志文件路径" />
+                                    </local:SettingRow.Note>
+                                    <Button x:Name="OpenLogFolderButton" Style="{StaticResource Ghost}" Content="打开文件夹" />
+                                </local:SettingRow>
+                            </local:RowStack>
+                        </Border>
+
+                    </StackPanel>
+                </ScrollViewer>
+
+            </Grid>
+        </DockPanel>
+    </Grid>
+</Window>

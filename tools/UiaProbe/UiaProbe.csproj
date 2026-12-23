@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net9.0-windows10.0.19041.0</TargetFramework>
+    <SupportedOSPlatformVersion>10.0.17763.0</SupportedOSPlatformVersion>
+    <UseWPF>true</UseWPF>
+    <!-- PixelProbe 需要 System.Drawing 做位图分析 -->
+    <UseWindowsForms>true</UseWindowsForms>
+    <AssemblyName>UiaProbe</AssemblyName>
+    <RootNamespace>UiaProbe</RootNamespace>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\LyricGloss.Core\LyricGloss.Core.csproj" />
+  </ItemGroup>
+
+</Project>

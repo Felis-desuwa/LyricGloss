@@ -1,0 +1,530 @@
+﻿<Window x:Class="LyricGloss.Bar.LyricBarWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:bar="clr-namespace:LyricGloss.Bar"
+        Title="LyricGloss 歌词条"
+        WindowStyle="None"
+        AllowsTransparency="True"
+        Background="Transparent"
+        Topmost="True"
+        ShowInTaskbar="False"
+        ShowActivated="False"
+        ResizeMode="CanResize"
+        WindowStartupLocation="Manual"
+        UseLayoutRounding="True"
+        SnapsToDevicePixels="True"
+        TextOptions.TextFormattingMode="Ideal"
+        MinWidth="260" MinHeight="96"
+        Width="460" Height="148"
+        FontFamily="Segoe UI Variable Text, Segoe UI, Microsoft YaHei UI">
+
+    <!--
+        这个窗口的规则和 OverlayWindow 正好相反，不要照抄那一份：
+          · 它是真置顶（Topmost=True），叠加层刻意不置顶、每帧插到宿主上一层；
+          · 它要能拖能缩，所以**绝不能**加 WS_EX_TRANSPARENT；锁定后的点击穿透靠
+            WM_NCHITTEST 逐区域回 HTTRANSPARENT，这样右上角那颗解锁按钮仍然点得到；
+          · 它的坐标是 WPF 逻辑单位，由 WPF 自己处理 DPI，不需要叠加层那套手工换算。
+
+        阴影只挂在 Plate 与封面上，**不挂在任何装文字的元素上**：
+        Effect 会让整棵子树退出 ClearType 渲染，歌词会明显发糊。
+    -->
+
+    <Window.Resources>
+        <!-- ============ 歌词条自己的一套键名 ============
+             刻意不复用设置窗那套 Ink / Vermilion：那是浅色纸感的语义，
+             而这里的每一个颜色都来自专辑封面，运行时才定。 -->
+        <SolidColorBrush x:Key="Bar.Text"      Color="#FFFFFF" />
+        <SolidColorBrush x:Key="Bar.TextMuted" Color="#B4B4BA" />
+        <SolidColorBrush x:Key="Bar.Accent"    Color="#C8402C" />
+
+        <!-- 悬停才出的小按钮。锁定态下整条点击穿透，它自然也不会出现。 -->
+        <Style x:Key="Bar.IconButton" TargetType="Button">
+            <Setter Property="Width" Value="24" />
+            <Setter Property="Height" Value="24" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <!--
+                            RenderTransformOrigin 要写在这里而不是触发器里：
+                            触发器只换 RenderTransform，原点不跟着换的话
+                            按下去会往右下角缩，看起来像是按歪了。
+                        -->
+                        <Border x:Name="Chrome" CornerRadius="7" Background="#00000000"
+                                RenderTransformOrigin="0.5,0.5">
+                            <Canvas Width="14" Height="14" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <Path x:Name="Glyph"
+                                      Data="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}}"
+                                      Stroke="{Binding Foreground, RelativeSource={RelativeSource TemplatedParent}}"
+                                      StrokeThickness="1.4"
+                                      StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                      StrokeLineJoin="Round" />
+                            </Canvas>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <!-- 只动底色与缩放，图形一律不换 —— 换图形会让人以为按下去之后功能也变了。 -->
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Chrome" Property="Background" Value="#24FFFFFF" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Chrome" Property="Background" Value="#3DFFFFFF" />
+                                <Setter TargetName="Chrome" Property="RenderTransform">
+                                    <Setter.Value>
+                                        <ScaleTransform ScaleX="0.94" ScaleY="0.94" />
+                                    </Setter.Value>
+                                </Setter>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <!--
+            传输按钮。和上面那三个窗口按钮分开是刻意的：
+            这三个控制的是**播放器**，那三个控制的是**窗口**，
+            混在一排里点错的代价完全不同（点错关掉窗口 vs 点错跳走一首歌）。
+
+            图形用填充而不是描边：14px 的三角形描出来太细，看不出是"播放"。
+        -->
+        <Style x:Key="Bar.MediaButton" TargetType="Button">
+            <Setter Property="Width" Value="26" />
+            <Setter Property="Height" Value="26" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Chrome" CornerRadius="13" Background="#00000000">
+                            <Canvas Width="14" Height="14" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <Path Data="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}}"
+                                      Fill="{Binding Foreground, RelativeSource={RelativeSource TemplatedParent}}" />
+                            </Canvas>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Chrome" Property="Background" Value="#24FFFFFF" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Chrome" Property="Background" Value="#3DFFFFFF" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <!--
+            「喜爱」星（设计稿「歌词条 · 喜爱按钮」，选定的 B + 白 + G2）。跟在曲名后面，
+            图形与光圈放在内容里（代码按名字改颜色、做点亮那一下），模板只管悬停 / 按下的底色 ——
+            与另外两种按钮同一套反馈，图形一律不换。
+        -->
+        <Style x:Key="Bar.FavoriteButton" TargetType="Button">
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Chrome" CornerRadius="6" Background="#00000000">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Chrome" Property="Background" Value="#24FFFFFF" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Chrome" Property="Background" Value="#3DFFFFFF" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Cursor" Value="Arrow" />
+                                <Setter TargetName="Chrome" Property="Background" Value="#00000000" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </Window.Resources>
+
+    <!-- Margin 给缩放边留出可抓的一圈；真正的命中判定在 WM_NCHITTEST 钩子里。 -->
+    <!-- Margin 与 BarLayout.PlateInset 是同一个数，改一处就要改两处。 -->
+    <Grid x:Name="Root" Margin="6">
+
+        <!-- 背景板：只有背景与阴影，**没有任何子元素**，这样阴影不会波及文字。 -->
+        <!--
+            投影只能画在 Root 外面那圈 6px 透明留白（= BarLayout.PlateInset）里，窗口边就是裁刀。
+            模糊必须在这 6px 里淡到零：原来是 BlurRadius 16 / ShadowDepth 3 / Opacity 0.42，
+            窗口最外一圈还剩 α 33（13% 的灰），白底上就是一圈外缘被直着切断的灰框
+            （用户反馈「周边有一串灰色的部分」）。现在 96 / 144 / 192 DPI 下最外一圈都是 0，
+            PlateShadowTests 守着。想加大投影就得一起加大留白（连带 BarLayout、命中判定、缩放区域），别只改这里。
+        -->
+        <Border x:Name="Plate" CornerRadius="14">
+            <Border.Background>
+                <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+                    <GradientStop x:Name="StopFrom" Color="#27272B" Offset="0" />
+                    <GradientStop x:Name="StopTo"   Color="#17171A" Offset="1" />
+                </LinearGradientBrush>
+            </Border.Background>
+            <Border.Effect>
+                <DropShadowEffect BlurRadius="5" ShadowDepth="1" Direction="270" Opacity="0.40" Color="#000000" />
+            </Border.Effect>
+        </Border>
+
+        <!-- 封面主色的一团柔光，压在渐变之上。Apple Music 的招牌观感就在这一层。 -->
+        <Border x:Name="Glow" CornerRadius="14" IsHitTestVisible="False">
+            <Border.Background>
+                <RadialGradientBrush Center="0.16,0.12" GradientOrigin="0.16,0.12" RadiusX="0.9" RadiusY="1.1">
+                    <GradientStop x:Name="GlowStop" Color="#00000000" Offset="0" />
+                    <GradientStop Color="#00000000" Offset="1" />
+                </RadialGradientBrush>
+            </Border.Background>
+        </Border>
+
+        <!--
+            频谱。压在内容下面（Body 排在它后面，画在它上面）。铺满 Root、**不加任何边距**：
+            画在哪一条上由 ApplyLayout 算好 SpectrumLane 递进去（Legacy 是整条卡片宽、左右各让出圆角；
+            新样式只占歌词那一栏）。不加边距还有第二个理由 —— 换行扫光的横坐标直接取自
+            Dissolve 那一层，两层都铺满 Root 才是同一个坐标系。
+        -->
+        <!--
+            抖动噪点。压在渐变与柔光之上、内容之下 —— 它要打散的是这两层的
+            带状条纹，所以必须盖住它们，又绝不能盖住文字。
+
+            自己不带任何颜色，Background 由 SetColors 按当前底色的明度现算
+            （振幅和底色有关，见 DitherPattern）。圆角跟 Plate 走，
+            否则四个角上会画出噪点方角。
+        -->
+        <Border x:Name="Dither" CornerRadius="14" IsHitTestVisible="False"
+                RenderOptions.BitmapScalingMode="NearestNeighbor" />
+
+        <!--
+            副歌那圈红光（ChorusGlowLayer）。压在底色之上、频谱与内容之下：光垫在字底下，
+            柱子画在光上面。铺满 Root、**不加任何边距** —— 换行时由 Dissolve 用同一条扫描线
+            给新光揭示、给旧光擦除，两层必须是同一个坐标系（与频谱同一个理由）。
+            两份缓冲与四组贴图在代码里建，免得 XAML 里写两遍。
+        -->
+        <!--
+            纯音乐动效的背景层（InstrumentalStage）：流动封面 + 封面身后那圈光与细线。
+            压在底色与抖动之上、副歌光与频谱之下；铺满 Root、不加边距 —— 与频谱同一个坐标系。
+            只在歌词栏空着、在放歌时画东西，平时 OnRender 直接返回。
+        -->
+        <bar:InstrumentalBackdrop x:Name="Instrumental" />
+
+        <!-- 封面身后那圈光与细线：跟着低频每拍都变，单独一层，免得每拍都把整张流动封面重画一遍。 -->
+        <bar:CoverHaloView x:Name="Halo" />
+
+        <Grid x:Name="ChorusGlow" IsHitTestVisible="False" />
+
+        <bar:SpectrumView x:Name="Spectrum" Opacity="0" />
+
+        <!-- 节拍火星：从柱子顶上出来，所以压在频谱上面、内容下面。同样铺满 Root、不加边距。 -->
+        <bar:BeatSparksView x:Name="Sparks" />
+
+        <Grid x:Name="Body" Margin="18">
+            <!--
+                三列。**堆叠档（宽 < BarLayout.BandWidth）下中右两列宽度置 0**，
+                左列吃满，排版与加这三列之前逐像素一致 —— 已有三档的排版是调好的，
+                不该为了新档位重算一遍。
+
+                三区档下变成 1* / Auto / 1*：中间那句歌词因此落在窗口的**几何中轴**上，
+                而不是"剩余空间的中间"。两侧 1* 恒等宽，歌名再长中轴也不会漂 ——
+                这正是不用 space-between 的原因。
+
+                列宽由 SetZoneMode 给，不在 XAML 里写死。
+            -->
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition x:Name="ColLeft"   Width="*" />
+                <ColumnDefinition x:Name="ColCenter" Width="0" />
+                <ColumnDefinition x:Name="ColRight"  Width="0" />
+            </Grid.ColumnDefinitions>
+
+            <!--
+                左区。**必须是 Grid 而不是 StackPanel**：横向 StackPanel 给孩子的可用宽度是无穷，
+                TextTrimming 就永远不触发，歌名长一点会直接顶出窗口。
+            -->
+            <Grid x:Name="LeftZone" Grid.Column="0" VerticalAlignment="Center">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+
+            <!-- 封面。ImageBrush 铺在圆角 Border 上，省掉一套 Clip 几何的维护。 -->
+            <Grid x:Name="CoverHost" Grid.Column="0" Width="88" Height="88" VerticalAlignment="Center">
+                <Border x:Name="CoverPlate" CornerRadius="8" Background="#33FFFFFF">
+                    <Border.Effect>
+                        <DropShadowEffect BlurRadius="18" ShadowDepth="4" Direction="270" Opacity="0.35" Color="#000000" />
+                    </Border.Effect>
+                </Border>
+                <Border x:Name="CoverImage" CornerRadius="8">
+                    <Border.Background>
+                        <ImageBrush x:Name="CoverBrush" Stretch="UniformToFill" />
+                    </Border.Background>
+                </Border>
+                <!-- 没有封面时的占位：一个音符，不留白洞。 -->
+                <Path x:Name="CoverPlaceholder"
+                      Data="M9 18V5l12-2v13 M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0z M21 16a3 3 0 1 1-6 0 3 3 0 0 1 6 0z"
+                      Stroke="{StaticResource Bar.TextMuted}" StrokeThickness="1.5"
+                      StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                      Stretch="Uniform" Width="26" Height="26"
+                      HorizontalAlignment="Center" VerticalAlignment="Center" />
+            </Grid>
+
+            <StackPanel x:Name="TextColumn" Grid.Column="1" Margin="16,0,0,0" VerticalAlignment="Center">
+                <!--
+                    曲名与紧跟其后的「喜爱」星。TitleRowPanel 先给星留出宽度、曲名在剩下的地方省略，
+                    星贴着曲名的末尾（见那个类的注释）。星的边长 = 曲名的行高（ApplyLayout 里给），
+                    这一行的高度因此与只有曲名时逐位相同 —— BarLayout 算的行高一分不能多。
+                -->
+                <bar:TitleRowPanel x:Name="TitleRow">
+                <TextBlock x:Name="TitleText"
+                           FontSize="15" FontWeight="SemiBold"
+                           Foreground="{StaticResource Bar.Text}"
+                           TextTrimming="CharacterEllipsis" />
+                <!--
+                    平时藏着：悬停时出现（已喜爱实心、没喜爱一颗淡的空心星）；切歌后露一下 —— 已喜爱 1 秒、没喜爱 3 秒，
+                    从读到状态那一刻算；读不到（Apple Music 最小化、在迷你播放器里、没开着）一律不出现。见 FavoriteLook。
+                    不可见时 IsHitTestVisible 关掉 —— 看不见的星不能被误点。
+                    曲名被挤掉时这颗星被搬到原文那一行（OriginalRow）的末尾，见 ApplyLayout 里的 PlaceFavorite。
+                -->
+                <Button x:Name="FavoriteButton" Style="{StaticResource Bar.FavoriteButton}"
+                        Width="21" Height="21" Margin="5,0,0,0"
+                        Opacity="0" IsHitTestVisible="False"
+                        ToolTipService.ShowOnDisabled="True"
+                        AutomationProperties.Name="喜爱">
+                    <Grid>
+                        <Ellipse x:Name="FavoriteRing" Width="13" Height="13" StrokeThickness="1.2"
+                                 Opacity="0" IsHitTestVisible="False" RenderTransformOrigin="0.5,0.5" />
+                        <Path x:Name="FavoriteGlyph" Width="13" Height="13" Stretch="Uniform"
+                              StrokeLineJoin="Round" StrokeThickness="1.4"
+                              Data="M7 1.2 L8.59 5.22 L12.9 5.48 L9.57 8.23 L10.64 12.42 L7 10.1 L3.36 12.42 L4.43 8.23 L1.1 5.48 L5.41 5.22 Z" />
+                    </Grid>
+                </Button>
+                </bar:TitleRowPanel>
+
+                <TextBlock x:Name="MetaText"
+                           FontSize="12.5"
+                           Foreground="{StaticResource Bar.TextMuted}"
+                           TextTrimming="CharacterEllipsis" />
+
+                <!--
+                    没有歌词时替上的一句话。空着不是中性的：一个只有歌名、
+                    下面一大片留白的卡片，看起来就是"坏了"。
+                -->
+                <TextBlock x:Name="NoticeText"
+                           FontSize="12.5"
+                           Foreground="{StaticResource Bar.TextMuted}"
+                           Visibility="Collapsed"
+                           TextWrapping="Wrap" TextTrimming="CharacterEllipsis"
+                           LineStackingStrategy="BlockLineHeight" />
+
+                <!--
+                    原文 + 译文包成一块，好整块搬家：三区档下它从这里被移进 CenterZone，
+                    落到窗口中轴上（见 SetZoneMode）。搬家只在跨档那一瞬间发生，
+                    不是每帧都做。
+
+                    Orientation 在极矮档（高 < 120 且宽够）翻成 Horizontal，
+                    原文与译文并排 —— 那一档现在的做法是**砍掉原文**，
+                    而宽度富余的时候没必要砍。
+                -->
+                <StackPanel x:Name="LyricZone">
+
+                <!--
+                    上一句。**只能是上一句，绝不能是下一句** —— 下一句要预测此刻之后
+                    会唱什么，正是 README 第三条硬约束挡住的东西。上一句是已经发生过的
+                    观测结果，回放它不构成任何预测。
+                -->
+                <TextBlock x:Name="PreviousText"
+                           FontSize="13" FontWeight="SemiBold"
+                           Foreground="{StaticResource Bar.TextMuted}"
+                           Opacity="0.55"
+                           Visibility="Collapsed"
+                           TextTrimming="CharacterEllipsis"
+                           LineStackingStrategy="BlockLineHeight" />
+
+                <!--
+                    原文这一行也套一个 TitleRowPanel：曲名被 BarLayout 挤掉时（矮条、字号调大），
+                    「喜爱」星从曲名后面搬到这里、跟在原文末尾。
+                    曲名在的时候这里只有原文一个孩子，排出来与原来逐位相同。
+                    行距（上边距）挂在这一层而不是原文上 —— 挂在原文上星会按「边距 + 原文」的高度居中，往下偏半个行距。
+                -->
+                <bar:TitleRowPanel x:Name="OriginalRow">
+                <!--
+                    原文有两种画法，同一时刻只露一种：平时是 OriginalText；日文歌标罗马音（「逐词对齐」，
+                    设计稿「歌词条 · 罗马音」C）时换成 OriginalRuby，每个词头上悬着它的音。
+                    包一层是因为 TitleRowPanel 只认第一个孩子当「字」、第二个当星；副歌光拍的也是露着的那一种。
+
+                    外面再套一层 MarqueeLane：放不下时整句（连罗马音）单行滚动，「读完停住」（设计稿「歌词条 · 放不下时滚动」A）。
+                    平移挂在 OriginalHost 上，不挂在字上 —— 副歌光拍的是字本身，要拍到整句。
+                -->
+                <bar:MarqueeLane x:Name="OriginalLane">
+                <Grid x:Name="OriginalHost">
+                <TextBlock x:Name="OriginalText"
+                           FontSize="17" FontWeight="SemiBold"
+                           Foreground="{StaticResource Bar.Text}"
+                           TextWrapping="Wrap" TextTrimming="CharacterEllipsis"
+                           LineStackingStrategy="BlockLineHeight" />
+                <bar:RubyLineView x:Name="OriginalRuby" Visibility="Collapsed" />
+                </Grid>
+                </bar:MarqueeLane>
+                </bar:TitleRowPanel>
+
+                <!-- 并排时分隔原文与译文的那道细线。上下叠的时候不出现。 -->
+                <Border x:Name="LyricDivider" Width="1" Margin="14,2,14,2"
+                        Background="#38FFFFFF" Visibility="Collapsed" />
+
+                <Grid x:Name="TranslationRow">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+
+                    <!--
+                        推算标记。整个程序只在"歌词页看不见"这一种情况下弯折
+                        「禁止预测性切换」这条硬约束，而弯折的前提就是用户看得见
+                        自己此刻在看的是推算结果。这是这个窗口上唯一用朱红（#C8402C）的地方。
+                        副歌那圈光的红（#F0504F）是另一件事、另一个语义，
+                        推算行恰好是副歌时两者会同时出现，这是有意的；≈ 本身永远不发光。
+                    -->
+                    <TextBlock x:Name="InferredMark" Grid.Column="0"
+                               Text="≈" FontSize="13" FontWeight="Bold"
+                               Margin="0,0,5,0" VerticalAlignment="Center"
+                               Foreground="{StaticResource Bar.Accent}"
+                               Visibility="Collapsed"
+                               ToolTip="歌词页没打开，这一行是按听过的时间轴推算的" />
+
+                    <!-- 放不下时单行滚动，同原文那一层；平移挂在中间那层 Grid 上，理由同上。 -->
+                    <bar:MarqueeLane x:Name="TranslationLane" Grid.Column="1">
+                    <Grid>
+                    <TextBlock x:Name="TranslationText"
+                               FontSize="14.5"
+                               Foreground="{StaticResource Bar.TextMuted}"
+                               TextWrapping="Wrap" TextTrimming="CharacterEllipsis"
+                               LineStackingStrategy="BlockLineHeight" />
+                    </Grid>
+                    </bar:MarqueeLane>
+                </Grid>
+                </StackPanel>
+            </StackPanel>
+            </Grid>
+
+            <!--
+                中区。三区档下 LyricZone 被搬到这里，落在窗口的几何中轴上。
+                堆叠档下它是空的、列宽为 0，一点地方都不占。
+            -->
+            <Grid x:Name="CenterZone" Grid.Column="1" VerticalAlignment="Center" />
+
+            <!--
+                右区的控制带：传输簇 ｜ 竖线 ｜ 窗口簇，落在同一条水平轴上。
+
+                此前这两簇靠**位置**区分 —— 一个钉在右上角、一个浮在右侧中间 ——
+                而在很宽的条子上那两个位置本来就挨着，只是各自孤零零飘着。
+                现在改成四重区分：形状（圆 vs 圆角方）、填充方式（实心 vs 描边）、
+                尺寸、外加这一道竖线。「点错跳一首歌」与「点错关掉窗口」代价不同
+                这条约束照旧成立，而且比原来更稳。
+
+                只在三区档出现。520 以下按钮是**压在歌词上**的，必须留在右上角、
+                必须留底衬 —— 换个位置就会盖住那一句。
+            -->
+            <StackPanel x:Name="RightZone" Grid.Column="2" Orientation="Horizontal"
+                        HorizontalAlignment="Right" VerticalAlignment="Center" />
+
+            <!--
+                时间轴学习进度。只在歌词页开着（实时来源）时出现 —— 只有那时候它会动。
+
+                离线歌词唯一的来源就是"开着歌词页把这首放完"（Apple Music 不接受 SMTC 定位，
+                没有别的路子），所以"还差多少"是用户判断"能不能关歌词页了"的唯一依据。
+                位置与右上那排按钮重叠是刻意的：悬停时按钮浮出来、它退下去，
+                两者不会同时需要，也就不必再占一块地方。
+            -->
+            <Border x:Name="ProgressChip" Grid.Column="0" Grid.ColumnSpan="3" CornerRadius="9" Padding="7,1"
+                    HorizontalAlignment="Right" VerticalAlignment="Top"
+                    IsHitTestVisible="False" Visibility="Collapsed" Opacity="0">
+                <TextBlock x:Name="ProgressText" FontSize="11"
+                           ToolTip="时间轴学到多少行了。学满之后关掉歌词页也能看词。" />
+            </Border>
+
+            <!--
+                两组控制都垫一层底衬。它们浮在歌词上方，没有底衬时会和文字糊在一起 ——
+                离屏目检 300x110 那一档时按钮正好压在译文上，两样都读不出来。
+                底衬的颜色在 SetColors 里按深浅主题给。
+            -->
+            <Border x:Name="ControlsScrim" Grid.Column="0" Grid.ColumnSpan="3" CornerRadius="14" Padding="3,2"
+                    HorizontalAlignment="Right" VerticalAlignment="Top" Opacity="0">
+            <StackPanel x:Name="Controls"
+                        Orientation="Horizontal">
+                <!--
+                    「把 Apple Music 藏起来」。排在最左边、和另外三颗隔开一点：
+                    那三颗管的是**这个窗口**（锁定 / 设置 / 关掉），这一颗管的是
+                    **另一个程序的窗口** —— 点错的代价完全不同。
+
+                    它此前只有托盘一个入口，而这恰恰是歌词条模式的主力用法：
+                    AM 挪到屏幕外之后照常渲染歌词页（实测过，WinUI 不会因为
+                    看不见就停止渲染），于是歌词条继续走实时来源，
+                    而不是退回按时间轴推算。
+                -->
+                <Button x:Name="HideAppleMusicButton" Style="{StaticResource Bar.IconButton}"
+                        Margin="0,0,4,0"
+                        Foreground="{StaticResource Bar.TextMuted}"
+                        ToolTip="把 Apple Music 藏到屏幕外（歌词照常走）" />
+                <Button x:Name="LockButton" Style="{StaticResource Bar.IconButton}"
+                        Foreground="{StaticResource Bar.TextMuted}"
+                        Tag="M3.5 6.5V4.5a2.5 2.5 0 0 1 5 0v2 M2.5 6.5h7v5h-7z"
+                        ToolTip="锁定（锁定后点击会穿透过去）" />
+                <!--
+                    齿轮。圆环 3px 半径 + 六根**均匀分布**的短辐条 —— 上一版圆只有 2.2，
+                    1.4 的描边几乎把它填实了，辐条又只在上下与四条对角线上，
+                    于是 14px 下整个读成一个「✳」而不是齿轮。目检 960x168 抓到的。
+                -->
+                <Button x:Name="SettingsButton" Style="{StaticResource Bar.IconButton}"
+                        Foreground="{StaticResource Bar.TextMuted}"
+                        Tag="M4,7 A3,3 0 1 1 10,7 A3,3 0 1 1 4,7 M7,0.9 V2.6 M7,13.1 V11.4 M12.28,3.95 L10.81,4.8 M1.72,10.05 L3.19,9.2 M12.28,10.05 L10.81,9.2 M1.72,3.95 L3.19,4.8"
+                        ToolTip="设置" />
+                <!--
+                    收起。**前面隔 7px** —— 它是这四颗里唯一当场撤不回来的一个
+                    （要去托盘「显示歌词条」叫回，第一次点时有气泡说）。此前它和齿轮之间是 0 间距，
+                    手一抖就点上了。图形也从 8px 跨度收到 5.8px：原来它是四颗里最重的，
+                    而它恰恰最不该被先看到。
+
+                    **只在本次运行里收起**（BarSession），不碰「显示译文」总开关、不落盘。原来它就是那个总开关：
+                    提示写「隐藏」，实际落了盘、重启后也不出来、托管藏着的 Apple Music 被还成最小化、结构学习跟着停。
+                    提示要说真话：收到哪、怎么叫回、下次会不会出来。
+                -->
+                <Button x:Name="CloseButton" Style="{StaticResource Bar.IconButton}"
+                        Margin="7,0,0,0"
+                        Foreground="{StaticResource Bar.TextMuted}"
+                        Tag="M4.1,4.1 L9.9,9.9 M9.9,4.1 L4.1,9.9"
+                        ToolTip="收起歌词条，只在这次运行里（托盘「显示歌词条」叫回，下次启动照常出现）" />
+            </StackPanel>
+            </Border>
+
+            <!--
+                两簇之间的竖线。它是控制带里唯一的"分组"记号 —— 只在三区档随
+                RightZone 一起出现，堆叠档下 Collapsed（那时两簇本来就一上一下）。
+            -->
+            <Border x:Name="BandDivider" Width="1" Height="24" Margin="20,0"
+                    Background="#33FFFFFF" Visibility="Collapsed" />
+
+            <!-- 传输控制。堆叠档放右下，和右上那排窗口按钮隔开；三区档并进控制带。 -->
+            <Border x:Name="MediaScrim" Grid.Column="0" Grid.ColumnSpan="3" CornerRadius="15" Padding="2"
+                    HorizontalAlignment="Right" VerticalAlignment="Bottom" Opacity="0">
+            <StackPanel x:Name="MediaControls"
+                        Orientation="Horizontal">
+                <Button x:Name="PrevButton" Style="{StaticResource Bar.MediaButton}"
+                        Foreground="{StaticResource Bar.Text}"
+                        Tag="M3 3 H4.6 V11 H3 Z M11 3 L5.2 7 L11 11 Z"
+                        ToolTip="上一曲" />
+                <Button x:Name="PlayPauseButton" Style="{StaticResource Bar.MediaButton}"
+                        Foreground="{StaticResource Bar.Text}"
+                        Tag="M4 3 L11 7 L4 11 Z"
+                        ToolTip="播放 / 暂停" />
+                <Button x:Name="NextButton" Style="{StaticResource Bar.MediaButton}"
+                        Foreground="{StaticResource Bar.Text}"
+                        Tag="M3 3 L8.8 7 L3 11 Z M9.4 3 H11 V11 H9.4 Z"
+                        ToolTip="下一曲" />
+            </StackPanel>
+            </Border>
+        </Grid>
+
+        <!--
+            歌词换行时的粒子消散层。压在所有内容之上 —— 旧的一句化成的粒子要飘过新的一句，
+            垫在下面就会被新字盖住。不接收鼠标。
+        -->
+        <bar:LyricDissolve x:Name="Dissolve" />
+    </Grid>
+</Window>

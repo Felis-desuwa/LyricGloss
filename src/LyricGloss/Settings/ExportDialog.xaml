@@ -1,0 +1,113 @@
+<Window x:Class="LyricGloss.Settings.ExportDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="导出译文"
+        Width="440"
+        SizeToContent="Height"
+        ResizeMode="NoResize"
+        ShowInTaskbar="False"
+        WindowStartupLocation="CenterOwner"
+        Background="#FFFFFFFF"
+        UseLayoutRounding="True"
+        FontFamily="Segoe UI Variable Text, Segoe UI, Microsoft YaHei UI"
+        FontSize="12.5">
+
+    <!-- 自带全套外观：SettingsWindow 的样式全在它自己的 Window.Resources 里，App.xaml 是空的，
+         这里取不到任何外部资源。色值与那份设计稿逐个对齐。 -->
+    <Window.Resources>
+
+        <!-- ============ 调色板 ============ -->
+        <SolidColorBrush x:Key="Ink"        Color="#1A1A1C" />
+        <SolidColorBrush x:Key="Line"       Color="#E3E3E7" />
+        <SolidColorBrush x:Key="Muted"      Color="#8A8A91" />
+        <SolidColorBrush x:Key="Secondary"  Color="#55555C" />
+
+        <!-- ============ 按钮 ============ -->
+        <Style x:Key="Ghost" TargetType="Button">
+            <Setter Property="Height" Value="32" />
+            <Setter Property="Padding" Value="16,0" />
+            <Setter Property="FontSize" Value="12.5" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Foreground" Value="{StaticResource Ink}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Chrome" CornerRadius="8" Background="#FFFFFF"
+                                BorderBrush="{StaticResource Line}" BorderThickness="1"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Chrome" Property="Background" Value="#F7F7F9" />
+                                <Setter TargetName="Chrome" Property="BorderBrush" Value="#C9C9CF" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Chrome" Property="Background" Value="#EFEFF2" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.45" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="Primary" TargetType="Button" BasedOn="{StaticResource Ghost}">
+            <Setter Property="Padding" Value="20,0" />
+            <Setter Property="Foreground" Value="#FFFFFF" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Chrome" CornerRadius="8" Background="{StaticResource Ink}"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Chrome" Property="Background" Value="#333338" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Chrome" Property="Background" Value="#000000" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.45" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+    </Window.Resources>
+
+    <StackPanel Margin="22,20,22,18">
+
+        <TextBlock Text="导出译文"
+                   FontSize="16" FontWeight="SemiBold"
+                   Foreground="{StaticResource Ink}" />
+
+        <!-- 摘要由调用方算好传进来（几行、能不能同步）。 -->
+        <TextBlock x:Name="SummaryText"
+                   Margin="0,10,0,0"
+                   TextWrapping="Wrap" LineHeight="19"
+                   Foreground="{StaticResource Secondary}" />
+
+        <TextBlock x:Name="NoticeText"
+                   Margin="0,14,0,0"
+                   TextWrapping="Wrap" LineHeight="18"
+                   Foreground="{StaticResource Muted}"
+                   Text="文件里只有译文，不含原文歌词。译文是原作的演绎，仅供个人使用，请勿再分发。" />
+
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,20,0,0">
+            <!-- 取消不接 Click：IsCancel 已经会把 DialogResult 置成 false 并关窗，
+                 自己再设一次会在窗口关掉之后重复赋值。 -->
+            <Button Content="取消" Style="{StaticResource Ghost}" IsCancel="True" />
+            <Button x:Name="ExportButton" Content="导出" Style="{StaticResource Primary}"
+                    Margin="10,0,0,0" IsDefault="True" Click="OnExport" />
+        </StackPanel>
+
+    </StackPanel>
+</Window>

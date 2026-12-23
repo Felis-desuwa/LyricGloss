@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net9.0-windows10.0.19041.0</TargetFramework>
+    <SupportedOSPlatformVersion>10.0.17763.0</SupportedOSPlatformVersion>
+    <UseWPF>true</UseWPF>
+    <!-- HighlightDetector 用 System.Drawing 读渲染像素判定高亮行 -->
+    <UseWindowsForms>true</UseWindowsForms>
+    <AssemblyName>LyricGloss.Core</AssemblyName>
+    <RootNamespace>LyricGloss.Core</RootNamespace>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="9.0.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- 对齐校验、分批切分等是内部实现，但正确性关键，需要直接测到 -->
+    <InternalsVisibleTo Include="LyricGloss.Tests" />
+  </ItemGroup>
+
+</Project>
