@@ -1018,7 +1018,7 @@ public partial class App : Application
         if (now - _lastTranslationFailureBalloon < TranslationFailureBalloonGapMs) return;
         _lastTranslationFailureBalloon = now;
 
-        var hint = _settings.Engine == TranslationEngine.DeepSeek ? "可在设置 → 翻译里先换回本机 Ollama。" : string.Empty;
+        var hint = _settings.Engine == TranslationEngine.Ollama ? string.Empty : "可在设置 → 翻译里换个模型、换一家，或换回本机 Ollama。";
         ShowBalloon($"这首没拿到译文：{reason}。先只显示原文，点「重译当前曲」或下次播放会再试。{hint}",
             Forms.ToolTipIcon.Warning);
     }

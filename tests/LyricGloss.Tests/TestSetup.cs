@@ -13,6 +13,9 @@ namespace LyricGloss.Tests;
 /// </summary>
 internal static class TestSetup
 {
+    internal static readonly Func<ModelListRequest, CancellationToken, Task<ModelList>> NoModels =
+        (_, _) => Task.FromResult(ModelList.Failed("测试里不联网"));
+
     [ModuleInitializer]
     internal static void Initialize()
     {
@@ -42,5 +45,8 @@ internal static class TestSetup
         // Close() 照样触发 Closed。测试配置的 StartWithWindows 都是 false，于是每条构造再关闭设置窗口的测试
         // 都会删掉开发者真实的自启项（换成 true 的话则会把 testhost.exe 写进去）。
         LyricGloss.SettingsWindow.AutoStartWriter = _ => { };
+
+        // 「翻译」页一打开就会向服务商要模型列表。测试不联网：默认给一个失败，要看列表的测试自己换。
+        LyricGloss.SettingsWindow.FetchModels = NoModels;
     }
 }

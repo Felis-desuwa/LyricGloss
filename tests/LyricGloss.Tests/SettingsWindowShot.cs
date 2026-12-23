@@ -3,6 +3,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using LyricGloss.Core.Translation;
 using LyricGloss.Settings;
 using Xunit;
 
@@ -100,6 +101,79 @@ public class SettingsWindowShot
                 var full = FullHeight(root, 804, 681);
                 Shoot(root, 804, Math.Max(681, full), Path.Combine(directory, "820-details-NavBar-full.png"));
                 window.Close();
+            }
+        });
+
+        Assert.Null(error);
+    }
+
+    /// <summary>「翻译」页的几种样子，外加模型下拉框点开的样子（弹层单独排版，没有真的弹出来）。</summary>
+    [Fact]
+    public void 画翻译页各家()
+    {
+        if (Environment.GetEnvironmentVariable("LYRICGLOSS_SHOT") != "1") return;
+
+        var directory = Path.Combine(Path.GetTempPath(), "lyricgloss-settings-new");
+        Directory.CreateDirectory(directory);
+
+        static ModelInfo Model(string id, string name, string day, bool retiring = false) =>
+            new(id, name, DateTimeOffset.Parse(day + "T00:00:00Z", System.Globalization.CultureInfo.InvariantCulture), retiring);
+        ModelInfo[] claude =
+        [
+            Model("claude-opus-5-6", "Claude Opus 5.6", "2026-12-21"), Model("claude-sonnet-5-6", "Claude Sonnet 5.6", "2026-12-21"),
+            Model("claude-haiku-5-5", "Claude Haiku 5.5", "2026-11-02"), Model("claude-haiku-4-5-20251001", "Claude Haiku 4.5", "2025-10-01", true),
+        ];
+        ModelInfo[] deepSeek = [new("deepseek-flash", "DeepSeek-V4.1-Flash"), new("deepseek-v4-pro", "DeepSeek-V4-Pro")];
+
+        var error = RunOnStaThread(() =>
+        {
+            SettingsWindow.FetchModels = (request, _) =>
+            {
+                var models = request.Service == Core.Translation.OnlineServiceCatalog.DeepSeek ? deepSeek : claude;
+                return Task.FromResult(new ModelList(models) { AllIds = [.. models.Select(m => m.Id)] });
+            };
+            try
+            {
+                foreach (var (name, engine, key, model, seen) in new[]
+                         {
+                             ("deepseek-old", TranslationEngine.DeepSeek, "k", "deepseek-chat", true),
+                             ("claude-new", TranslationEngine.Claude, "k", "", false),
+                             ("claude-ready", TranslationEngine.Claude, "k", "claude-sonnet-5-6", true),
+                             ("openai-nokey", TranslationEngine.OpenAI, "", "", true),
+                             ("custom", TranslationEngine.Custom, "", "", true),
+                             ("ollama", TranslationEngine.Ollama, "", "", true),
+                         })
+                {
+                    var settings = new AppSettings { Engine = engine };
+                    if (engine != TranslationEngine.Ollama)
+                    {
+                        settings.SetOnlineApiKey(engine, key);
+                        settings.SetOnlineModel(engine, model);
+                        settings.SetOnlineAddress(engine, "http://example.com/v1");
+                        if (seen) settings.AcknowledgeOnlineNotice(engine);
+                    }
+
+                    foreach (var (size, width, height) in Sizes)
+                    {
+                        var window = new SettingsWindow(settings);
+                        var root = (FrameworkElement)window.Content;
+                        window.NavEngine.IsChecked = true;
+                        Shoot(root, width, height, Path.Combine(directory, $"engine-{name}-{size}.png"));
+
+                        if (name == "claude-ready" && size == "820")
+                        {
+                            var popup = (System.Windows.Controls.Primitives.Popup)window.OnlineModelCombo.Template
+                                .FindName("PART_Popup", window.OnlineModelCombo);
+                            Shoot((FrameworkElement)popup.Child, 460, 190, Path.Combine(directory, "engine-dropdown.png"));
+                        }
+
+                        window.Close();
+                    }
+                }
+            }
+            finally
+            {
+                SettingsWindow.FetchModels = TestSetup.NoModels;
             }
         });
 

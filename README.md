@@ -10,7 +10,7 @@
 
 <img src="https://img.shields.io/badge/.NET-9.0-512BD4?style=flat-square&logo=dotnet&logoColor=white" alt=".NET 9">
 <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4?style=flat-square" alt="Windows 10 / 11">
-<img src="https://img.shields.io/badge/翻译-Ollama%20%C2%B7%20DeepSeek-2C9E5B?style=flat-square" alt="Ollama / DeepSeek">
+<img src="https://img.shields.io/badge/翻译-Ollama%20%C2%B7%20在线服务-2C9E5B?style=flat-square" alt="Ollama / 在线服务">
 <img src="https://img.shields.io/badge/license-GPL--3.0-blue?style=flat-square" alt="GPL-3.0">
 
 <br>
@@ -25,7 +25,7 @@
 > **非官方项目，与 Apple Inc. 没有任何关系，未经其授权、赞助或认可。**
 > 使用前请先读[「使用前请知道」](#使用前请知道)：它可能不符合 Apple 的服务条款，要不要用由你自己决定。
 
-翻译走**本机 Ollama** 或 **DeepSeek API**，整首歌一次送翻以保证上下文连贯，结果按歌词指纹永久缓存。第二次听同一首歌秒出译文，不再消耗 token。
+翻译走**本机 Ollama** 或**在线服务**（DeepSeek、Claude、OpenAI、Gemini、OpenRouter，以及任何兼容 OpenAI 接口的地址），整首歌一次送翻以保证上下文连贯，结果按歌词指纹永久缓存。第二次听同一首歌秒出译文，不再消耗 token。
 
 | | |
 |---|---|
@@ -38,6 +38,7 @@
 | **频谱与动效** | 五种频谱样式；封面跟着底鼓往下一踩、鼓点迸出火星。都可关 |
 | **副歌红光** | 唱到副歌时当前这一句变成红色霓虹灯管，跟着底鼓涌亮。副歌是从整首原文里「重复最多的那一段」认出来的 |
 | **罗马音** | 日文歌每个词头上标一段罗马音，用歌词页上的那一行或 Windows 自带的日文分词，不联网 |
+| **模型自己挑** | 填好 Key 就向服务商要此刻的模型列表，新的排在前面，点开后打字可以筛选。译文按模型分开存，换模型后以前译过的歌再放到时会重译 |
 | **可改提示词** | 直接编辑送给模型的系统提示词，带还原默认 |
 | **可导出** | 译文 LRC（时间轴边听边学）。**只有译文，不含原文歌词** |
 | **Discord 状态** | 在你的 Discord 资料上显示「正在听」。默认关，要填你自己的 Discord 应用 ID |
@@ -55,7 +56,7 @@
 
 - **可能不符合 Apple 的服务条款。** [Apple 媒体服务条款](https://www.apple.com/legal/internet-services/itunes/us/terms.html)限制用其它软件访问服务，也不允许对内容做抓取、复制、测量或分析。读歌词页、读本机缓存、分析正在放的声音，字面上都可能落在里面。条款允许 Apple 在它认为你违约时不经通知停用账号。
 - **歌词有版权。** 原文属于权利人；译文是演绎作品，不因为出自机器翻译就归你。导出的译文请只留给自己用，不要上传到歌词站或再分发。
-- **用 DeepSeek 时，整首原文会发到它的服务器。** 用本机 Ollama 则不出机器。
+- **用在线服务时，整首原文会发到你选的那一家。** 用本机 Ollama 则不出机器。
 
 按 GPL-3.0 提供，不附带任何担保。以上不是法律意见。
 
@@ -64,7 +65,7 @@
 - Windows 10 1809 或更高（开发与实测在 Windows 11）
 - .NET 9 桌面运行时
 - Apple Music for Windows，并且有可以显示歌词的账号
-- 翻译后端二选一：本机 [Ollama](https://ollama.com/)，或 DeepSeek API Key
+- 翻译后端二选一：本机 [Ollama](https://ollama.com/)，或一家在线服务的 API Key
 
 ## 构建
 
@@ -116,12 +117,12 @@ dotnet publish src/LyricGloss/LyricGloss.csproj -c Release -r win-x64 `
 **存在本机**（`%LOCALAPPDATA%\LyricGloss`）
 
 - `cache.db`：译文；开着离线歌词时还有听过的歌词原文与学到的时间轴。设置 → 诊断与数据里可以清空。
-- `settings.json`：DeepSeek API Key 用 DPAPI 加密后存放。
+- `settings.json`：各家的 API Key 用 DPAPI 加密后存放。
 - 诊断日志**从不写入歌词、译文、歌名**，只记行数、指纹、耗时、像素统计。
 
 **会发出去的**
 
-- 用 DeepSeek 引擎：整首原文发给 DeepSeek。第一次切过去会提示。
+- 用在线服务翻译：整首原文、曲名与艺人发给你选的那一家（自定义服务则是你填的那个地址）。每家第一次选到时会提示。打开设置的「翻译」页会拿你的 Key 向这一家要模型列表，这个请求里没有歌词。
 - 从 lrclib.net 补时间戳（默认开）与提前翻译（默认关）：发送曲名、艺人、专辑与时长。
 - Discord 状态（默认关）：歌名、艺人、进度与当前这句原文会出现在你的 Discord 资料上。开着封面那一项时，会把曲名和艺人发给 Apple 的公开搜索接口（itunes.apple.com）。
 

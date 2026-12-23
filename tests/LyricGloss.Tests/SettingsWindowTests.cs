@@ -1,5 +1,3 @@
-using System.Net;
-using System.Net.Sockets;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -630,24 +628,22 @@ public class SettingsWindowTests
     [Fact]
     public void 测试连接途中换引擎旧结果不冒出来()
     {
-        // 结果胶囊只有一个、两个引擎共用。Ollama 地址不通时请求要等满 15 秒，这期间切到 DeepSeek，
-        // 原来「Ollama 未响应」会在十几秒后冒在 DeepSeek 面板下面。这里起一个只接不回的本地端口，
-        // 让请求一直挂着；换引擎之后等那次测试跑完，胶囊必须仍是收起的。
-        var listener = new TcpListener(IPAddress.Loopback, 0);
-        listener.Start();
-        try
+        // 结果胶囊只有一个、两个引擎共用。Ollama 地址不通时请求要等满 15 秒，这期间切到在线服务，
+        // 原来「Ollama 未响应」会在十几秒后冒在别家的面板下面。这里让读列表一直挂着；
+        // 换引擎之后等那次测试跑完，胶囊必须仍是收起的。
+        var error = RunOnStaThread(() =>
         {
-            var port = ((IPEndPoint)listener.LocalEndpoint).Port;
-            var error = RunOnStaThread(() =>
+            // await 回来要落回这条线程（真程序里是 WPF 的同步上下文），否则续体跑在线程池上碰不了控件。
+            SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
+            SettingsWindow.FetchModels = async (request, token) =>
             {
-                // await 回来要落回这条线程（真程序里是 WPF 的同步上下文），否则续体跑在线程池上碰不了控件。
-                SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
+                if (request.Service is null) await Task.Delay(Timeout.Infinite, token);
+                return ModelList.Failed("测试里不联网");
+            };
 
-                var window = new SettingsWindow(new AppSettings
-                {
-                    Engine = TranslationEngine.Ollama,
-                    OllamaBaseUrl = $"http://127.0.0.1:{port}",
-                });
+            try
+            {
+                var window = new SettingsWindow(new AppSettings { Engine = TranslationEngine.Ollama });
                 window.NavEngine.IsChecked = true;
                 Layout(window, 820, 720);
 
@@ -656,7 +652,7 @@ public class SettingsWindowTests
                 Assert.Equal(Visibility.Visible, window.ConnectionPill.Visibility);   // 正在测试…
                 Assert.False(window.TestConnectionButton.IsEnabled);
 
-                window.EngineDeepSeek.IsChecked = true;
+                window.EngineOnline.IsChecked = true;
                 Assert.Equal(Visibility.Collapsed, window.ConnectionPill.Visibility);
                 Assert.True(window.TestConnectionButton.IsEnabled);   // 新引擎可以马上测
 
@@ -678,14 +674,14 @@ public class SettingsWindowTests
                 Assert.Equal(Visibility.Visible, window.ConnectionHint.Visibility);
                 Assert.True(window.TestConnectionButton.IsEnabled);
                 window.Close();
-            });
+            }
+            finally
+            {
+                SettingsWindow.FetchModels = TestSetup.NoModels;
+            }
+        });
 
-            Assert.Null(error);
-        }
-        finally
-        {
-            listener.Stop();
-        }
+        Assert.Null(error);
     }
 
     [Fact]

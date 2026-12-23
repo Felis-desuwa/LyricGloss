@@ -3,13 +3,49 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using LyricGloss.Core.Translation;
 
 namespace LyricGloss.Settings;
 
+/// <summary>
+/// 译文找谁要。<see cref="Ollama"/> 之外的每一个都对应 <see cref="OnlineServiceCatalog"/> 里 Key 同名的那一家。
+/// **必须让 Ollama 是 0 值**：配置里出现不认识的名字（从新版本退回旧版本）会落到 0，而它是唯一不把歌词发出去的。
+/// </summary>
 public enum TranslationEngine
 {
     Ollama,
     DeepSeek,
+    Claude,
+    OpenAI,
+    Gemini,
+    OpenRouter,
+    Custom,
+}
+
+public static class TranslationEngineExtensions
+{
+    /// <summary>这个引擎对应的在线服务；本机 Ollama 是 null。</summary>
+    public static OnlineService? Service(this TranslationEngine engine) =>
+        engine == TranslationEngine.Ollama ? null : OnlineServiceCatalog.Find(engine.ToString());
+}
+
+/// <summary>一家在线服务各自记的东西。DeepSeek 不在这里 —— 它比别家早，字段直接在 <see cref="AppSettings"/> 上。</summary>
+public sealed class OnlineServiceSettings
+{
+    [JsonPropertyName("model")]
+    public string Model { get; set; } = string.Empty;
+
+    /// <summary>只有自定义那家用得着。</summary>
+    [JsonPropertyName("baseUrl")]
+    public string BaseUrl { get; set; } = string.Empty;
+
+    /// <summary>DPAPI 密文（Base64）。绝不存明文。</summary>
+    [JsonPropertyName("apiKeyProtected")]
+    public string ApiKeyProtected { get; set; } = string.Empty;
+
+    /// <summary>看过「原文歌词会发给这家」的提示了。每家各问一次：换一家就是换一个收歌词的人。</summary>
+    [JsonPropertyName("noticeAcknowledged")]
+    public bool NoticeAcknowledged { get; set; }
 }
 
 /// <summary>译文显示在哪儿。两种形态二选一。</summary>
@@ -117,13 +153,28 @@ public sealed class AppSettings
     [JsonPropertyName("deepSeekBaseUrl")]
     public string DeepSeekBaseUrl { get; set; } = "https://api.deepseek.com";
 
-    /// <summary>固定为非推理模型。歌词翻译用 reasoner 只会更慢更贵。</summary>
+    /// <summary>
+    /// 新装的默认值取官方文档里现在的名字。原来是 deepseek-chat：2026-12-23 查文档时它已经不在了，
+    /// 但还应答 —— 所以配置里已经存着它的不去改，改了等于把译过的歌全部作废重译（型号是缓存键的一部分）。
+    /// 设置页会提示它不在服务商的列表里，换不换由用户定。
+    /// </summary>
     [JsonPropertyName("deepSeekModel")]
-    public string DeepSeekModel { get; set; } = "deepseek-chat";
+    public string DeepSeekModel { get; set; } = DefaultDeepSeekModel;
+
+    internal const string DefaultDeepSeekModel = "deepseek-flash";
 
     /// <summary>DPAPI 密文（Base64）。绝不存明文。</summary>
     [JsonPropertyName("deepSeekApiKeyProtected")]
     public string DeepSeekApiKeyProtected { get; set; } = string.Empty;
+
+    /// <summary>DeepSeek 之外各家的模型、Key、地址，键是 <see cref="OnlineService.Key"/>。读写走下面 Online 开头的那几个方法。</summary>
+    [JsonPropertyName("onlineServices")]
+    public Dictionary<string, OnlineServiceSettings> OnlineServices { get; set; } = [];
+
+    /// <summary>上次用的是哪家在线服务。切去 Ollama 再切回来时还是它。</summary>
+    [JsonPropertyName("lastOnlineEngine")]
+    [JsonConverter(typeof(TolerantEnumConverter<TranslationEngine>))]
+    public TranslationEngine LastOnlineEngine { get; set; } = TranslationEngine.DeepSeek;
 
     // ---- 显示 ----
 
@@ -534,8 +585,9 @@ public sealed class AppSettings
 
     // ---- 用量单价 ----
     // 只用于把 token 数换算成钱显示，不影响任何行为。
-    // 默认值取 DeepSeek 2026-08 公布的 deepseek-chat 价格（元 / 百万 token）；
-    // 官方调价之后这里不会自动更新，所以做成可改的。
+    // 只折算 DeepSeek 那几行：别家的价格各不相同，套同一个单价算出来的数是误导。
+    // 默认值是 DeepSeek 公布的 deepseek-flash 高峰价（元 / 百万 token，输入未命中缓存；2026-12-23 核过，
+    // 闲时是它的一半）。官方调价之后这里不会自动更新，所以做成可改的。
 
     [JsonPropertyName("priceInputPerMillion")]
     public double PriceInputPerMillion { get; set; } = 2;
@@ -666,7 +718,24 @@ public sealed class AppSettings
         if (string.IsNullOrWhiteSpace(TargetLanguage)) TargetLanguage = "简体中文";
         if (string.IsNullOrWhiteSpace(OllamaBaseUrl)) OllamaBaseUrl = "http://localhost:11434";
         if (string.IsNullOrWhiteSpace(DeepSeekBaseUrl)) DeepSeekBaseUrl = "https://api.deepseek.com";
-        if (string.IsNullOrWhiteSpace(DeepSeekModel)) DeepSeekModel = "deepseek-chat";
+        if (string.IsNullOrWhiteSpace(DeepSeekModel)) DeepSeekModel = DefaultDeepSeekModel;
+
+        OnlineServices ??= [];
+        foreach (var (key, service) in OnlineServices.ToArray())
+        {
+            if (service is null)
+            {
+                OnlineServices.Remove(key);
+                continue;
+            }
+
+            service.Model ??= string.Empty;
+            service.BaseUrl ??= string.Empty;
+            service.ApiKeyProtected ??= string.Empty;
+        }
+
+        // 手改成 Ollama 或不认识的名字：那不是在线服务，退回 DeepSeek。
+        if (LastOnlineEngine.Service() is null) LastOnlineEngine = TranslationEngine.DeepSeek;
 
         // settings.json 里写成 null 的字符串会原样反序列化成 null，绕过属性初值。
         // 手改过配置文件、或旧版本没写这些键，都会走到这里。
@@ -694,37 +763,94 @@ public sealed class AppSettings
     private static double Clamp(double value, double min, double max, double fallback) =>
         double.IsFinite(value) ? Math.Clamp(value, min, max) : fallback;
 
+    // ---- 在线服务：每家各记各的模型、Key、地址 ----
+
+    /// <summary>此刻用的（或上次用的）那家在线服务。</summary>
+    [JsonIgnore]
+    public TranslationEngine OnlineEngine => Engine == TranslationEngine.Ollama ? LastOnlineEngine : Engine;
+
+    public string GetOnlineModel(TranslationEngine engine) =>
+        engine == TranslationEngine.DeepSeek ? DeepSeekModel : Stored(engine)?.Model ?? string.Empty;
+
+    public void SetOnlineModel(TranslationEngine engine, string model)
+    {
+        if (engine == TranslationEngine.DeepSeek) DeepSeekModel = model;
+        else if (model != GetOnlineModel(engine)) Writable(engine).Model = model;
+    }
+
+    /// <summary>接口根地址。自定义那家没填、或者填的不是网址时是空串。</summary>
+    public string GetOnlineBaseUrl(TranslationEngine engine)
+    {
+        if (engine == TranslationEngine.DeepSeek) return DeepSeekBaseUrl;
+        if (engine.Service() is not { } service) return string.Empty;
+        if (!service.NeedsAddress) return service.BaseUrl;
+        return OnlineService.TryNormalizeAddress(Stored(engine)?.BaseUrl, out var address) ? address : string.Empty;
+    }
+
+    /// <summary>用户填的原样，给输入框用。</summary>
+    public string GetOnlineAddressText(TranslationEngine engine) => Stored(engine)?.BaseUrl ?? string.Empty;
+
+    public void SetOnlineAddress(TranslationEngine engine, string address)
+    {
+        if (address != GetOnlineAddressText(engine)) Writable(engine).BaseUrl = address;
+    }
+
+    public string GetOnlineApiKey(TranslationEngine engine) =>
+        Unprotect(engine == TranslationEngine.DeepSeek ? DeepSeekApiKeyProtected : Stored(engine)?.ApiKeyProtected);
+
+    public void SetOnlineApiKey(TranslationEngine engine, string plainKey)
+    {
+        // 没变就不重新加密：DPAPI 每次的密文都不同，设置页每动一下都会走到这里。
+        if (plainKey == GetOnlineApiKey(engine)) return;
+
+        var cipher = Protect(plainKey);
+        if (engine == TranslationEngine.DeepSeek) DeepSeekApiKeyProtected = cipher;
+        else Writable(engine).ApiKeyProtected = cipher;
+    }
+
+    public bool IsOnlineNoticeAcknowledged(TranslationEngine engine) =>
+        engine == TranslationEngine.DeepSeek ? DeepSeekNoticeAcknowledged : Stored(engine)?.NoticeAcknowledged == true;
+
+    public void AcknowledgeOnlineNotice(TranslationEngine engine)
+    {
+        if (engine == TranslationEngine.DeepSeek) DeepSeekNoticeAcknowledged = true;
+        else Writable(engine).NoticeAcknowledged = true;
+    }
+
+    private OnlineServiceSettings? Stored(TranslationEngine engine) => OnlineServices.GetValueOrDefault(engine.ToString());
+
+    /// <summary>真要写了才建那一条，光是看一眼某家不往配置里添东西。</summary>
+    private OnlineServiceSettings Writable(TranslationEngine engine)
+    {
+        if (OnlineServices.TryGetValue(engine.ToString(), out var existing)) return existing;
+        return OnlineServices[engine.ToString()] = new OnlineServiceSettings();
+    }
+
     // ---- API Key 的 DPAPI 加解密 ----
 
-    public void SetDeepSeekApiKey(string plainKey)
+    private static string Protect(string plain)
     {
-        if (string.IsNullOrEmpty(plainKey))
-        {
-            DeepSeekApiKeyProtected = string.Empty;
-            return;
-        }
+        if (string.IsNullOrEmpty(plain)) return string.Empty;
 
         try
         {
-            var cipher = ProtectedData.Protect(
-                Encoding.UTF8.GetBytes(plainKey), null, DataProtectionScope.CurrentUser);
-            DeepSeekApiKeyProtected = Convert.ToBase64String(cipher);
+            return Convert.ToBase64String(ProtectedData.Protect(
+                Encoding.UTF8.GetBytes(plain), null, DataProtectionScope.CurrentUser));
         }
         catch (CryptographicException)
         {
-            DeepSeekApiKeyProtected = string.Empty;
+            return string.Empty;
         }
     }
 
-    public string GetDeepSeekApiKey()
+    private static string Unprotect(string? cipher)
     {
-        if (string.IsNullOrEmpty(DeepSeekApiKeyProtected)) return string.Empty;
+        if (string.IsNullOrEmpty(cipher)) return string.Empty;
 
         try
         {
-            var plain = ProtectedData.Unprotect(
-                Convert.FromBase64String(DeepSeekApiKeyProtected), null, DataProtectionScope.CurrentUser);
-            return Encoding.UTF8.GetString(plain);
+            return Encoding.UTF8.GetString(ProtectedData.Unprotect(
+                Convert.FromBase64String(cipher), null, DataProtectionScope.CurrentUser));
         }
         catch (Exception ex) when (ex is CryptographicException or FormatException)
         {

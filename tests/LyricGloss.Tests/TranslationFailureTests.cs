@@ -55,7 +55,7 @@ public class TranslationFailureTests
         translator.TotalTimeout = TimeSpan.FromSeconds(20);
 
         var clock = Stopwatch.StartNew();
-        var error = await Assert.ThrowsAsync<DeepSeekStalledException>(
+        var error = await Assert.ThrowsAsync<BackendStalledException>(
             () => translator.TranslateAsync(Request(1), CancellationToken.None));
 
         Assert.Contains("没有开始生成", error.Message);
@@ -70,7 +70,7 @@ public class TranslationFailureTests
         translator.StallTimeout = Short;
         translator.FirstTokenTimeout = TimeSpan.FromSeconds(20);
 
-        var error = await Assert.ThrowsAsync<DeepSeekStalledException>(
+        var error = await Assert.ThrowsAsync<BackendStalledException>(
             () => translator.TranslateAsync(Request(1), CancellationToken.None));
 
         Assert.Contains("停了", error.Message);
@@ -89,7 +89,7 @@ public class TranslationFailureTests
         var error = await Assert.ThrowsAnyAsync<OperationCanceledException>(
             () => translator.TranslateAsync(Request(1), cts.Token));
 
-        Assert.IsNotType<DeepSeekStalledException>(error);
+        Assert.IsNotType<BackendStalledException>(error);
     }
 
     [Fact]
@@ -98,10 +98,11 @@ public class TranslationFailureTests
         var handler = new SseHandler { Status = HttpStatusCode.PaymentRequired };
         using var translator = Translator(handler);
 
-        var error = await Assert.ThrowsAsync<HttpRequestException>(
+        var error = await Assert.ThrowsAsync<BackendRejectedException>(
             () => translator.TranslateAsync(Request(1), CancellationToken.None));
 
         Assert.Equal(HttpStatusCode.PaymentRequired, error.StatusCode);
+        Assert.Contains("余额不足", error.Message);   // 这句会原样出现在托盘气泡里
     }
 
     [Fact]
@@ -145,13 +146,13 @@ public class TranslationFailureTests
     {
         // 100 行 → 两批（单批上限 80）。原来第一批失败后照样发第二批、再把缺的行分两半各重试一遍：
         // DeepSeek 不生成时一首歌等于连着干等好几次超时。
-        var backend = new ScriptedTranslator(_ => throw new DeepSeekStalledException("不生成"));
+        var backend = new ScriptedTranslator(_ => throw new BackendStalledException("不生成"));
         var pipeline = new TranslationPipeline(backend);
 
         var result = await pipeline.TranslateAsync(Lines(100), "FP", TrackInfo.Unknown, CancellationToken.None);
 
         Assert.Equal(1, backend.Calls);
-        Assert.IsType<DeepSeekStalledException>(pipeline.BackendFailure);
+        Assert.IsType<BackendStalledException>(pipeline.BackendFailure);
         Assert.Equal(0, result.TranslatedCount);
         Assert.Equal(100, result.MissingIndices.Count);
     }
@@ -225,7 +226,7 @@ public class TranslationFailureTests
         var result = await pipeline.TranslateAsync(Lines(100), "FP", TrackInfo.Unknown, CancellationToken.None);
 
         Assert.Equal(1, handler.Calls);
-        var failure = Assert.IsType<DeepSeekDisconnectedException>(pipeline.BackendFailure);
+        var failure = Assert.IsType<BackendDisconnectedException>(pipeline.BackendFailure);
         Assert.IsType<HttpIOException>(failure.InnerException);
         Assert.Equal(0, result.TranslatedCount);
         Assert.Equal(100, result.MissingIndices.Count);
@@ -239,7 +240,7 @@ public class TranslationFailureTests
 
         using (var before = Translator(new SseHandler(": keep-alive\n\n") { BreakWith = Reset }))
         {
-            var error = await Assert.ThrowsAsync<DeepSeekDisconnectedException>(
+            var error = await Assert.ThrowsAsync<BackendDisconnectedException>(
                 () => before.TranslateAsync(Request(1), CancellationToken.None));
             Assert.Contains("还没开始生成", error.Message);
             Assert.Null(error.StatusCode);
@@ -248,7 +249,7 @@ public class TranslationFailureTests
         using (var midway = Translator(
                    new SseHandler(Data("{\"choices\":[{\"delta\":{\"content\":\"{\"}}]}")) { BreakWith = Reset }))
         {
-            var error = await Assert.ThrowsAsync<DeepSeekDisconnectedException>(
+            var error = await Assert.ThrowsAsync<BackendDisconnectedException>(
                 () => midway.TranslateAsync(Request(1), CancellationToken.None));
             Assert.Contains("生成到一半", error.Message);
         }
@@ -256,7 +257,7 @@ public class TranslationFailureTests
         // 「测试连接」：断线不是「拒绝了请求（HTTP ?），检查余额与 Key」—— 往上抛，设置页写「测试失败：…连接就断了」。
         using (var probe = Translator(new SseHandler { BreakWith = Reset }))
         {
-            await Assert.ThrowsAsync<DeepSeekDisconnectedException>(
+            await Assert.ThrowsAsync<BackendDisconnectedException>(
                 () => probe.ProbeGenerationAsync(TimeSpan.FromSeconds(5), CancellationToken.None));
         }
     }
@@ -331,7 +332,7 @@ public class TranslationFailureTests
         var calls = 0;
         var backend = new ScriptedTranslator(request =>
         {
-            if (++calls > 1) throw new DeepSeekStalledException("不生成");
+            if (++calls > 1) throw new BackendStalledException("不生成");
             return new TranslationBatchResult(request.Lines.ToDictionary(p => p.Key, p => "译" + p.Key), TokenUsage.None);
         });
         var job = new JobProbe();
@@ -344,8 +345,8 @@ public class TranslationFailureTests
         Assert.Equal(20, job.Result.MissingIndices.Count);
     }
 
-    private static DeepSeekTranslator Translator(HttpMessageHandler handler) =>
-        new("test-key", http: new HttpClient(handler));
+    private static StreamingTranslator Translator(HttpMessageHandler handler) =>
+        OnlineServiceCatalog.DeepSeek.CreateTranslator("test-key", "deepseek-chat", http: new HttpClient(handler));
 
     private static TranslationRequest Request(int count)
     {

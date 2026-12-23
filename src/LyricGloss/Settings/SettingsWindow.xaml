@@ -269,14 +269,14 @@
                                     </StackPanel>
                                 </DockPanel>
                             </RadioButton>
-                            <RadioButton x:Name="EngineDeepSeek" Style="{StaticResource SelectCard}" GroupName="Engine"
-                                         Margin="6,0,0,0" AutomationProperties.Name="DeepSeek API">
+                            <RadioButton x:Name="EngineOnline" Style="{StaticResource SelectCard}" GroupName="Engine"
+                                         Margin="6,0,0,0" AutomationProperties.Name="在线服务">
                                 <DockPanel>
                                     <Path DockPanel.Dock="Left" Style="{StaticResource CardIcon}" Margin="0,0,10,0"
                                           VerticalAlignment="Top"
                                           Data="M5.6,14.6 A3.2,3.2 0 0 1 5.9,8.2 A4.4,4.4 0 0 1 14.4,9.2 A2.9,2.9 0 0 1 13.9,14.6 Z" />
                                     <StackPanel>
-                                        <TextBlock Text="DeepSeek API" Style="{StaticResource CardTitle}" />
+                                        <TextBlock Text="在线服务" Style="{StaticResource CardTitle}" />
                                         <TextBlock Text="更快更准，按用量计费" Style="{StaticResource CardSubtitle}" />
                                     </StackPanel>
                                 </DockPanel>
@@ -293,56 +293,81 @@
                                         <TextBox x:Name="OllamaUrlBox" Style="{StaticResource Field}"
                                                  AutomationProperties.Name="Ollama 服务地址" />
                                     </local:SettingRow>
-                                    <local:SettingRow Title="模型" Stacked="True">
-                                        <local:SettingRow.Description>
-                                            <TextBlock x:Name="ModelNote" Text="留空则按已装模型自动挑选"
-                                                       Style="{StaticResource RowDescription}" />
-                                        </local:SettingRow.Description>
-                                        <ComboBox x:Name="OllamaModelCombo" Style="{StaticResource Field.Combo}"
-                                                  IsEditable="True" Tag="自动挑选"
-                                                  AutomationProperties.Name="Ollama 模型" />
+                                    <local:SettingRow Title="模型" Description="留空则按已装模型自动挑选。" Stacked="True"
+                                                      Details="{x:Static local:ModelPicker.SwitchDetails}">
+                                        <local:SettingRow.Note>
+                                            <TextBlock x:Name="OllamaModelNote" Style="{StaticResource RowDescription}" />
+                                        </local:SettingRow.Note>
+                                        <DockPanel>
+                                            <Button x:Name="OllamaModelRefresh" DockPanel.Dock="Right" Content="刷新"
+                                                    Style="{StaticResource Ghost}" Margin="8,0,0,0"
+                                                    AutomationProperties.Name="重新读取已装的模型" />
+                                            <ComboBox x:Name="OllamaModelCombo" Style="{StaticResource Field.Model}"
+                                                      Tag="自动挑选" AutomationProperties.Name="Ollama 模型" />
+                                        </DockPanel>
                                     </local:SettingRow>
                                 </local:RowStack>
 
-                                <!-- DeepSeek 参数 -->
-                                <local:RowStack x:Name="DeepSeekPanel" Visibility="Collapsed">
+                                <!-- 在线服务参数。一套控件给所有服务商共用，换一家就换一份值（SettingsWindow.Engine.cs）。 -->
+                                <local:RowStack x:Name="OnlinePanel" Visibility="Collapsed">
+                                    <local:SettingRow Title="服务商" Description="每家的 Key 和模型各记各的，换来换去不用重填。">
+                                        <ComboBox x:Name="ServiceCombo" Style="{StaticResource Field.Combo}" Width="208" />
+                                    </local:SettingRow>
 
-                                    <!-- 一次性告知：换到 DeepSeek 意味着歌词离开本机。
+                                    <!-- 一次性告知：换到在线服务意味着歌词离开本机，每家各说一次。
                                          琥珀边框把它和灰底说明区分开 —— 这一块是要人读一眼再决定的，
                                          不是随便扫过去的补充说明。点「知道了」之后由 API Key 那一行下面的
-                                         一句安静的说明接手（DeepSeekQuietHint）：不再打扰，但不彻底消失。 -->
-                                    <local:SettingRow x:Name="DeepSeekNotice">
+                                         一句安静的说明接手（OnlineQuietHint）：不再打扰，但不彻底消失。 -->
+                                    <local:SettingRow x:Name="OnlineNotice">
                                         <Border Style="{StaticResource AmberBar}">
                                             <DockPanel>
                                                 <Path DockPanel.Dock="Left" Style="{StaticResource GlyphPath}"
                                                       Data="{StaticResource Glyph.Warn}" Stroke="{StaticResource Amber}"
                                                       Margin="0,2,10,0" />
-                                                <Button x:Name="DeepSeekNoticeButton" DockPanel.Dock="Right"
+                                                <Button x:Name="OnlineNoticeButton" DockPanel.Dock="Right"
                                                         Style="{StaticResource Ghost.Small}" Content="知道了"
                                                         VerticalAlignment="Bottom" Margin="12,0,0,0" />
                                                 <TextBlock Style="{StaticResource Body}" Foreground="{StaticResource Ink}"><Run
-                                                    Text="使用 DeepSeek 时，整首歌的" /><Run Text="原文歌词" FontWeight="SemiBold" /><Run
-                                                    Text="会发送到 DeepSeek 的服务器。介意的话请改用本机 Ollama —— 功能一样，只是慢一些。译文缓存与 API Key 始终留在本机。" /></TextBlock>
+                                                    x:Name="OnlineNoticeLead" /><Run Text="原文歌词" FontWeight="SemiBold" /><Run
+                                                    x:Name="OnlineNoticeTail" /></TextBlock>
                                             </DockPanel>
                                         </Border>
+                                    </local:SettingRow>
+
+                                    <local:SettingRow x:Name="OnlineAddressRow" Title="服务地址" Stacked="True"
+                                                      Description="任何兼容 OpenAI 接口的服务都行，填到 /v1 为止。"
+                                                      Details="例如硅基流动 https://api.siliconflow.cn/v1、智谱 https://open.bigmodel.cn/api/paas/v4、Moonshot https://api.moonshot.cn/v1，或者本机的 LM Studio http://localhost:1234/v1。末尾多粘了 /chat/completions 也没关系，会自动去掉。">
+                                        <local:SettingRow.Note>
+                                            <TextBlock x:Name="OnlineAddressNote" Style="{StaticResource RowDescription}"
+                                                       Foreground="{StaticResource Amber}" Visibility="Collapsed" />
+                                        </local:SettingRow.Note>
+                                        <TextBox x:Name="OnlineAddressBox" Style="{StaticResource Field}"
+                                                 AutomationProperties.Name="自定义服务的地址" />
                                     </local:SettingRow>
 
                                     <local:SettingRow Title="API Key" Stacked="True">
                                         <local:SettingRow.Description>
                                             <StackPanel>
-                                                <TextBlock Style="{StaticResource RowDescription}"
-                                                           Text="以 DPAPI 加密存储，不落明文。" />
-                                                <TextBlock x:Name="DeepSeekQuietHint" Style="{StaticResource RowDescription}"
-                                                           Visibility="Collapsed"
-                                                           Text="原文歌词会发送到 DeepSeek 服务器；译文缓存与 API Key 留在本机。" />
+                                                <TextBlock x:Name="ApiKeyHint" Style="{StaticResource RowDescription}" />
+                                                <TextBlock x:Name="OnlineQuietHint" Style="{StaticResource RowDescription}"
+                                                           Visibility="Collapsed" />
                                             </StackPanel>
                                         </local:SettingRow.Description>
                                         <PasswordBox x:Name="ApiKeyBox" Style="{StaticResource FieldPassword}"
-                                                     AutomationProperties.Name="DeepSeek API Key" />
+                                                     AutomationProperties.Name="API Key" />
                                     </local:SettingRow>
-                                    <local:SettingRow Title="模型" Stacked="True">
-                                        <TextBox x:Name="DeepSeekModelBox" Style="{StaticResource Field}"
-                                                 AutomationProperties.Name="DeepSeek 模型" />
+                                    <local:SettingRow Title="模型" Description="列表直接向服务商要，出了新的会自己出现。" Stacked="True"
+                                                      Details="{x:Static local:ModelPicker.SwitchDetails}">
+                                        <local:SettingRow.Note>
+                                            <TextBlock x:Name="OnlineModelNote" Style="{StaticResource RowDescription}" />
+                                        </local:SettingRow.Note>
+                                        <DockPanel>
+                                            <Button x:Name="OnlineModelRefresh" DockPanel.Dock="Right" Content="刷新"
+                                                    Style="{StaticResource Ghost}" Margin="8,0,0,0"
+                                                    AutomationProperties.Name="重新读取模型列表" />
+                                            <ComboBox x:Name="OnlineModelCombo" Style="{StaticResource Field.Model}"
+                                                      Tag="从列表里选，也可以自己填" AutomationProperties.Name="在线服务的模型" />
+                                        </DockPanel>
                                     </local:SettingRow>
                                 </local:RowStack>
 
@@ -352,7 +377,7 @@
                                     <local:SettingRow.Description>
                                         <StackPanel>
                                             <TextBlock x:Name="ConnectionHint" Style="{StaticResource RowDescription}"
-                                                       Text="确认服务可用；本机 Ollama 会顺便读出已装的模型。" />
+                                                       Text="确认服务可用。" />
                                             <Border x:Name="ConnectionPill" Style="{StaticResource Pill}" Margin="0,4,0,0"
                                                     Visibility="Collapsed">
                                                 <StackPanel Orientation="Horizontal">
@@ -990,7 +1015,7 @@
                                     </local:RowStack>
                                 </Border>
                                 <TextBlock Style="{StaticResource Hint}" Margin="2,8,0,0"
-                                           Text="单价单位是「元 / 百万 token」，默认按 DeepSeek 公布价预填。官方调价后这里不会自动更新，自己改。本机 Ollama 不计费。" />
+                                           Text="单价单位是「元 / 百万 token」，只用来折算 DeepSeek 的用量，默认按 deepseek-flash 的高峰价预填（闲时减半）。官方调价后这里不会自动更新，自己改。别家只记 token 数，花了多少看服务商的账单；本机 Ollama 不计费。" />
                             </StackPanel>
                         </Expander>
 

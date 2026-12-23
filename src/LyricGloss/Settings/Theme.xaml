@@ -745,6 +745,8 @@
         <Setter Property="Foreground" Value="{StaticResource Ink}" />
         <Setter Property="ItemContainerStyle" Value="{StaticResource ComboItem}" />
         <Setter Property="MaxDropDownHeight" Value="260" />
+        <!-- 系统默认样式里这一项是 True（按行滚、按行虚拟化）：弹层宽度跟着露出来的那几行走，字体列表滚起来会忽宽忽窄。 -->
+        <Setter Property="ScrollViewer.CanContentScroll" Value="False" />
         <Setter Property="FocusVisualStyle" Value="{x:Null}" />
         <Setter Property="Template">
             <Setter.Value>
@@ -786,7 +788,8 @@
                                 <Border.Effect>
                                     <DropShadowEffect BlurRadius="14" ShadowDepth="3" Direction="270" Opacity="0.13" />
                                 </Border.Effect>
-                                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                                <ScrollViewer VerticalScrollBarVisibility="Auto"
+                                              CanContentScroll="{TemplateBinding ScrollViewer.CanContentScroll}">
                                     <ItemsPresenter />
                                 </ScrollViewer>
                             </Border>
@@ -813,6 +816,31 @@
                         </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- 选模型的下拉框：可以自己填，也可以从拉回来的列表里选（行为在 ModelPicker.cs）。
+         一行是「名字 ……… 给人看的名字 · 发布日期」。OpenRouter 一家就有四百多行，所以按行虚拟化。
+         关掉自带的首字母补全：打字是用来筛选的，补全会抢着把后半截填上。 -->
+    <Style x:Key="Field.Model" TargetType="ComboBox" BasedOn="{StaticResource Field.Combo}">
+        <Setter Property="IsEditable" Value="True" />
+        <Setter Property="IsTextSearchEnabled" Value="False" />
+        <Setter Property="TextSearch.TextPath" Value="Id" />
+        <Setter Property="MaxDropDownHeight" Value="340" />
+        <Setter Property="ScrollViewer.CanContentScroll" Value="True" />
+        <Setter Property="VirtualizingPanel.IsVirtualizing" Value="True" />
+        <Setter Property="VirtualizingPanel.VirtualizationMode" Value="Recycling" />
+        <Setter Property="ItemTemplate">
+            <Setter.Value>
+                <DataTemplate>
+                    <DockPanel MaxWidth="460">
+                        <TextBlock DockPanel.Dock="Right" Text="{Binding Detail}" Margin="16,0,0,0" MaxWidth="230"
+                                   FontSize="{StaticResource Type.Caption}" Foreground="{StaticResource Tertiary}"
+                                   VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                        <TextBlock Text="{Binding Id}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                    </DockPanel>
+                </DataTemplate>
             </Setter.Value>
         </Setter>
     </Style>

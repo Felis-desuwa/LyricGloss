@@ -194,7 +194,7 @@ public sealed class TranslationPipeline
                                        or TimeoutException or InvalidOperationException or JsonException)
         {
             // 网络失败 / HTTP 错误 / 接受了却不生成：这一批留空，记下是哪一下，后面的批次与重试都不再发。
-            // 流式读到一半断线（IOException）由 DeepSeekTranslator 自己转成 DeepSeekDisconnectedException（一种
+            // 流式读到一半断线（IOException）由 StreamingTranslator 自己转成 BackendDisconnectedException（一种
             // HttpRequestException）再抛上来 —— 原来它不在这几种里，一路冒到控制器的兜底 catch，见那个类型的注释。
             // 这些行会留在 MissingIndices 里，下次播放会补译。消息里只有异常类型、状态码、我们自己写的说明，没有歌词。
             BackendFailure ??= ex;

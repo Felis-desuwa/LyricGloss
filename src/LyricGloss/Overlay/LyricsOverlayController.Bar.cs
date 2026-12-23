@@ -1061,7 +1061,7 @@ public sealed partial class LyricsOverlayController
         BuildTranslator(out var translator);
         if (translator is null) return new TranslationResultLookup(null);
 
-        // 只为了拿引擎名与模型名建的，用完就放掉（DeepSeek 那个会带一个 HttpClient）。
+        // 只为了拿引擎名与模型名建的，用完就放掉（在线服务的会带一个 HttpClient）。
         using var _ = translator;
 
         var cached = _cache.Get(

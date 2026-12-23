@@ -123,8 +123,19 @@ public sealed partial class LyricsOverlayController : IDisposable
 
     private bool _disposed;
 
-    /// <summary>启动时按已安装模型解析出的实际 Ollama 模型名。</summary>
-    private string _resolvedOllamaModel = string.Empty;
+    /// <summary>
+    /// 按已装的模型解析出来的 Ollama 模型，连同「是按哪份设置解析的」。
+    ///
+    /// 原来只记结果、而且永远压过设置里的值：启动时解析成 A，用户在设置里改选 B，翻译照样用 A，
+    /// 重启才生效 —— 下拉列表选了等于没选。现在设置一变这份就不算数了，见 <see cref="OllamaChoice.For"/>。
+    /// </summary>
+    private OllamaChoice _ollama = OllamaChoice.None;
+
+    /// <summary>上次去问 Ollama 装了哪些模型是什么时候（<see cref="Environment.TickCount64"/>）。</summary>
+    private long _ollamaResolvedAtMs = long.MinValue / 2;
+
+    /// <summary>没解析出模型时隔多久再问一次。翻译那条路每拍都会来，Ollama 没开时不能每拍都连一次。</summary>
+    private const int OllamaRetryMs = 10_000;
 
     /// <summary>
     /// 判定不出时允许沿用上一次已确认结果的最长时间。
@@ -398,22 +409,26 @@ public sealed partial class LyricsOverlayController : IDisposable
     {
         if (_settings.Engine != TranslationEngine.Ollama) return;
 
+        _ollamaResolvedAtMs = Environment.TickCount64;
+        var (url, configured) = (_settings.OllamaBaseUrl, _settings.OllamaModel);
+
         try
         {
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-            using var probe = new OllamaTranslator(_settings.OllamaBaseUrl, _settings.OllamaModel);
+            using var probe = new OllamaTranslator(url, configured);
             var installed = await probe.ListModelsAsync(cts.Token).ConfigureAwait(false);
 
-            _resolvedOllamaModel = OllamaTranslator.PickModel(_settings.OllamaModel, installed);
-            Log.Write($"[引擎] Ollama 已装 {installed.Count} 个模型，选用 '{_resolvedOllamaModel}'");
+            var picked = OllamaTranslator.PickModel(configured, installed);
+            _ollama = new OllamaChoice(url, configured, picked);
+            Log.Write($"[引擎] Ollama 已装 {installed.Count} 个模型，选用 '{picked}'");
 
             if (installed.Count == 0)
             {
                 StatusChanged?.Invoke("Ollama 未运行，暂无法翻译");
             }
-            else if (_resolvedOllamaModel != _settings.OllamaModel)
+            else if (picked != configured)
             {
-                StatusChanged?.Invoke($"已自动选用模型 {_resolvedOllamaModel}");
+                StatusChanged?.Invoke($"已自动选用模型 {picked}");
             }
         }
         catch (Exception ex)
@@ -1365,8 +1380,9 @@ public sealed partial class LyricsOverlayController : IDisposable
 
                         // 用量按引擎族名分组，不带模型名 —— 否则换一次模型界面上就多一行。
                         // 补译不算新的一首歌，songs 传 0。
+                        // 族名从这一趟自己的引擎名里取，不取设置里此刻的值：译到一半用户可能已经换了一家。
                         _cache.AddUsage(
-                            _settings.Engine.ToString(), model,
+                            engineName.Split('/', 2)[0], model,
                             produced.Usage.PromptTokens, produced.Usage.CompletionTokens,
                             patching ? 0 : 1);
 
@@ -1413,40 +1429,44 @@ public sealed partial class LyricsOverlayController : IDisposable
     /// </summary>
     private string BuildTranslator(out ITranslator? translator)
     {
-        switch (_settings.Engine)
+        translator = null;
+
+        if (_settings.Engine.Service() is { } service)
         {
-            case TranslationEngine.DeepSeek:
-                var key = _settings.GetDeepSeekApiKey();
-                if (string.IsNullOrEmpty(key))
-                {
-                    translator = null;
-                    StatusChanged?.Invoke("未配置 DeepSeek API Key");
-                    return string.Empty;
-                }
+            var engine = _settings.Engine;
+            var key = _settings.GetOnlineApiKey(engine);
+            var model = _settings.GetOnlineModel(engine);
+            var address = _settings.GetOnlineBaseUrl(engine);
 
-                translator = new DeepSeekTranslator(
-                    key, _settings.DeepSeekModel, _settings.DeepSeekBaseUrl, _settings.TargetLanguage,
-                    systemPrompt: _settings.SystemPrompt);
-                return translator.Name;
+            var missing = service.KeyRequired && key.Length == 0 ? $"未配置 {service.Name} 的 API Key"
+                : address.Length == 0 ? "自定义服务的地址还没填，或者不是有效的网址"
+                : model.Length == 0 ? $"还没给 {service.Name} 选模型"
+                : null;
+            if (missing is not null)
+            {
+                StatusChanged?.Invoke(missing);
+                return string.Empty;
+            }
 
-            case TranslationEngine.Ollama:
-            default:
-                var model = string.IsNullOrEmpty(_resolvedOllamaModel)
-                    ? _settings.OllamaModel
-                    : _resolvedOllamaModel;
-
-                if (string.IsNullOrEmpty(model))
-                {
-                    translator = null;
-                    StatusChanged?.Invoke("未找到可用的 Ollama 模型");
-                    return string.Empty;
-                }
-
-                translator = new OllamaTranslator(
-                    _settings.OllamaBaseUrl, model, _settings.TargetLanguage,
-                    systemPrompt: _settings.SystemPrompt);
-                return translator.Name;
+            translator = service.CreateTranslator(
+                key, model, address, _settings.TargetLanguage, systemPrompt: _settings.SystemPrompt);
+            return translator.Name;
         }
+
+        var ollamaModel = _ollama.For(_settings.OllamaBaseUrl, _settings.OllamaModel);
+        if (ollamaModel.Length == 0)
+        {
+            // 设置里留空（自动挑选）而手上没有解析结果：启动时用的是别的引擎，或者当时 Ollama 没开。
+            // 原来就停在这里直到重启。
+            if (Environment.TickCount64 - _ollamaResolvedAtMs > OllamaRetryMs) _ = ResolveOllamaModelAsync();
+            StatusChanged?.Invoke("未找到可用的 Ollama 模型");
+            return string.Empty;
+        }
+
+        translator = new OllamaTranslator(
+            _settings.OllamaBaseUrl, ollamaModel, _settings.TargetLanguage,
+            systemPrompt: _settings.SystemPrompt);
+        return translator.Name;
     }
 
     public void Dispose()

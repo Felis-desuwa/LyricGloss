@@ -125,6 +125,16 @@ UIA 的 Toggle / Invoke 会顺带把前台让给对方，点完要还回来（`F
 
 ## 翻译
 
+**在线服务。** 加一家 = `OnlineServiceCatalog` 里加一条 + `TranslationEngine` 里加一个同名的值，不用写翻译器。
+
+- `OnlineService.Key` 进缓存键、用量分组与 settings.json，**不许改**。`Ollama` 必须是 0 值：旧版本读到不认识的引擎名会落到 0，它是唯一不把歌词发出去的。
+- 关思考、JSON 输出这类参数一律先带上，服务商回 400 / 422 再去掉重发（`OptionalParameter`）。报错里点了名的只去那一个，没点名就全去掉再试一次；**去掉之后发成了才记住** —— 400 也可能是没有这个模型、余额不足。
+- DeepSeek 的新模型默认开着思考，要显式关；Claude 的新模型关不掉，用 `output_config.effort = low` 压低，而且这一版接口上不能送 temperature。
+- 服务商的报错原话（`BackendRejectedException.ServerMessage`）只给设置页看：有的服务会把请求内容抄进报错，而日志里不许出现歌词。
+- 模型是缓存键的一部分。不要替用户悄悄换掉已经存着的模型名，那等于把译过的歌全部重译一遍。
+- 测试里 `SettingsWindow.FetchModels` 由 `TestSetup` 换成固定失败，不联网。
+- **没验证过的**：各家的模型列表只有 OpenRouter 拿真实返回核过；除 DeepSeek 的旧模型之外，翻译请求都没有拿真 Key 跑过。设置里的「测试连接」会带着同样的参数真发一次。
+
 - 整首一次送翻，按行号严格对齐；对不上的行留空，绝不错位。
 - **后端「接受了请求」不等于「在生成」**：走流式，45 秒没开始生成或中途停 30 秒就算失败，SSE 心跳不算进展。`catch (OperationCanceledException)` 只认自己 token 的取消（HttpClient 的超时也是它的子类）。
 - 失败只有 `onFailed` 一个出口：不缓存、不记用量、**不清 `_translatingFingerprint`**（清了下一拍就整首重发）。

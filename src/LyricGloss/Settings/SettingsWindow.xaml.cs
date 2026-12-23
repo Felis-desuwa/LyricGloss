@@ -167,9 +167,7 @@ public partial class SettingsWindow : Window
             nav.Checked += (_, _) => ShowPage(target);
         }
 
-        // 引擎二选一
-        EngineOllama.Checked += (_, _) => UpdateEnginePanels();
-        EngineDeepSeek.Checked += (_, _) => UpdateEnginePanels();
+        WireEnginePage();
 
         // 外观：所有会影响观感的输入都即时重画预览
         AdaptiveCheck.Checked += (_, _) => OnLookChanged();
@@ -246,12 +244,6 @@ public partial class SettingsWindow : Window
             recorder.Clear.Click += (_, _) => CommitHotkey(box, string.Empty);
         }
 
-        DeepSeekNoticeButton.Click += (_, _) =>
-        {
-            _settings.DeepSeekNoticeAcknowledged = true;
-            UpdateDeepSeekNotice();
-        };
-
         // 两个按钮都只改 TextBox 的文本，写回配置仍旧由 TextChanged → OnAnyChanged 那条
         // 统一路径完成。另起一条保存逻辑迟早会和主路径走岔。
         ResetPromptButton.Click += (_, _) =>
@@ -298,13 +290,7 @@ public partial class SettingsWindow : Window
 
     private void LoadFromSettings()
     {
-        if (_settings.Engine == TranslationEngine.DeepSeek) EngineDeepSeek.IsChecked = true;
-        else EngineOllama.IsChecked = true;
-
-        OllamaUrlBox.Text = _settings.OllamaBaseUrl;
-        OllamaModelCombo.Text = _settings.OllamaModel;
-        DeepSeekModelBox.Text = _settings.DeepSeekModel;
-        ApiKeyBox.Password = _settings.GetDeepSeekApiKey();
+        LoadEnginePage();
 
         if (_settings.TargetLanguage.Contains('繁')) LangTraditional.IsChecked = true;
         else LangSimplified.IsChecked = true;
@@ -417,15 +403,9 @@ public partial class SettingsWindow : Window
     /// </summary>
     private void ApplyToSettings()
     {
-        _settings.Engine = EngineDeepSeek.IsChecked == true
-            ? TranslationEngine.DeepSeek
-            : TranslationEngine.Ollama;
+        ApplyEnginePage();
 
         _settings.TargetLanguage = LangTraditional.IsChecked == true ? "繁體中文" : "简体中文";
-        _settings.OllamaBaseUrl = OllamaUrlBox.Text.Trim();
-        _settings.OllamaModel = OllamaModelCombo.Text.Trim();
-        _settings.DeepSeekModel = DeepSeekModelBox.Text.Trim();
-        _settings.SetDeepSeekApiKey(ApiKeyBox.Password);
         _settings.SystemPrompt = CurrentSystemPrompt();
 
         _settings.Adaptive = AdaptiveCheck.IsChecked == true;
@@ -509,25 +489,19 @@ public partial class SettingsWindow : Window
             if (e.Key == Key.Enter) OnAnyChanged();
         };
 
-        foreach (var radio in new[] { EngineOllama, EngineDeepSeek, LangSimplified, LangTraditional })
+        foreach (var radio in new[] { LangSimplified, LangTraditional })
         {
             radio.Checked += (_, _) => OnAnyChanged();
         }
 
         foreach (var box in new[]
                  {
-                     OllamaUrlBox, DeepSeekModelBox, SystemPromptBox,
+                     SystemPromptBox,
                      HotkeyToggleBox, HotkeyRetranslateBox, HotkeySettingsBox,
                      HotkeyBarBox, HotkeyLockBox,
                  })
         {
             box.TextChanged += (_, _) => OnAnyChanged();
-        }
-
-        // 状态卡上「引擎 · 模型」那一行是同步就知道的，跟着改（不探 Apple Music，那一半只在开窗时做）。
-        foreach (var box in new[] { OllamaUrlBox, DeepSeekModelBox })
-        {
-            box.TextChanged += (_, _) => UpdateStatusDetail();
         }
 
         // 歌词条：模式二选一要重建窗口，走单独的处理器；其余都是普通的即时生效。
@@ -594,13 +568,6 @@ public partial class SettingsWindow : Window
             };
         }
 
-        OllamaModelCombo.AddHandler(
-            TextBoxBase.TextChangedEvent, new TextChangedEventHandler((_, _) =>
-            {
-                OnAnyChanged();
-                UpdateStatusDetail();
-            }));
-        ApiKeyBox.PasswordChanged += (_, _) => OnAnyChanged();
     }
 
     // ==================== 导航 ====================
@@ -648,6 +615,8 @@ public partial class SettingsWindow : Window
         // 两页上都有「已存档 N 首」。只在切过去时读一次库，不是每次开窗都读。
         if (nav == NavBar || nav == NavDiag) RefreshStorageCounts();
 
+        if (nav == NavEngine) LoadModelsIfNeeded();
+
         SetFootnote("改动即时生效", null);
     }
 
@@ -668,35 +637,6 @@ public partial class SettingsWindow : Window
     }
 
     // ==================== 翻译页 ====================
-
-    private void UpdateEnginePanels()
-    {
-        if (OllamaPanel is null || DeepSeekPanel is null || DeepSeekNotice is null) return;
-
-        var isDeepSeek = EngineDeepSeek.IsChecked == true;
-        OllamaPanel.Visibility = Collapse(!isDeepSeek);
-        DeepSeekPanel.Visibility = Collapse(isDeepSeek);
-
-        // 提示块就挂在 DeepSeekPanel 里面，"当前不是 DeepSeek"这一维由父面板折叠掉，
-        // 这里只管"确认过就永久收起"。两边各管一维，互不覆盖。
-        UpdateDeepSeekNotice();
-
-        // 上一次测试的结果说的是另一个引擎，换了就收起来，免得「连接正常」挂在一个没测过的引擎下面。
-        ResetConnectionResult();
-        UpdateStatusDetail();
-    }
-
-    /// <summary>
-    /// 数据外流提示只在用户点过「知道了」之前出现。
-    /// 收起之后由 API Key 下面那行说明接手说同一件事 —— 不再打扰，但也没抹掉。
-    /// 两者互斥：同时摆着是在用两种语气重复同一句话，读起来像没写完。
-    /// </summary>
-    private void UpdateDeepSeekNotice()
-    {
-        var acknowledged = _settings.DeepSeekNoticeAcknowledged;
-        DeepSeekNotice.Visibility = Collapse(!acknowledged);
-        DeepSeekQuietHint.Visibility = Collapse(acknowledged);
-    }
 
     /// <summary>
     /// 开关切换要做两件事：切编辑区的显隐，以及把新取值写回配置。
@@ -736,136 +676,6 @@ public partial class SettingsWindow : Window
         SystemPromptBox.SelectedText = Prompts.LanguagePlaceholder;
         SystemPromptBox.CaretIndex = at + Prompts.LanguagePlaceholder.Length;
         SystemPromptBox.Focus();
-    }
-
-    /// <summary>
-    /// 第几次测试连接。换引擎时自增（<see cref="ResetConnectionResult"/>），正在跑的那次回来时发现
-    /// 代号对不上就丢掉结果 —— 胶囊只有一个、两个引擎共用：Ollama 地址不通要等满 15 秒，
-    /// 这期间切到 DeepSeek 的话，「Ollama 未响应」会冒在 DeepSeek 面板下面。
-    /// </summary>
-    private int _connectionTestGen;
-
-    /// <summary>正在跑的那次测试。换引擎时顺手取消，不让一个已经没人看的请求再挂 15 秒。</summary>
-    private CancellationTokenSource? _connectionTestCts;
-
-    /// <summary>测试后端连通性。Ollama 顺便把已安装的模型拉进下拉框。结果以胶囊显示在按钮那一行。</summary>
-    /// <summary>「测试连接」等 DeepSeek 首字的时限。正常几秒内就到；比翻译时的 45 秒短，是因为用户在盯着这个按钮。</summary>
-    private const int DeepSeekProbeSeconds = 20;
-
-    private async Task TestConnectionAsync()
-    {
-        var gen = ++_connectionTestGen;
-        TestConnectionButton.IsEnabled = false;
-        ShowConnectionResult("正在测试…", null);
-
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        _connectionTestCts = cts;
-
-        try
-        {
-
-            if (EngineDeepSeek.IsChecked == true)
-            {
-                var key = ApiKeyBox.Password;
-                if (string.IsNullOrWhiteSpace(key))
-                {
-                    ShowConnectionResult("请先填写 API Key", false);
-                    return;
-                }
-
-                using var deepSeek = new DeepSeekTranslator(
-                    key, DeepSeekModelBox.Text.Trim(), _settings.DeepSeekBaseUrl);
-
-                var ok = await deepSeek.IsAvailableAsync(cts.Token);
-                if (gen != _connectionTestGen) return;   // 测的是换掉之前那个引擎，结果不显示
-                if (!ok)
-                {
-                    ShowConnectionResult("DeepSeek 连接失败，检查 Key 与网络", false);
-                    return;
-                }
-
-                // 模型列表通了只说明 Key 与网络没问题。2026-10-01 DeepSeek 一个字都不生成的那段时间，
-                // 这里原来照样报「连接正常」，用户据此以为是本程序坏了。再让它真生成一个字（个位数 token）。
-                ShowConnectionResult("Key 有效，正在让模型生成一个字…", null);
-                cts.CancelAfter(TimeSpan.FromSeconds(DeepSeekProbeSeconds + 10));
-                var probe = await deepSeek.ProbeGenerationAsync(TimeSpan.FromSeconds(DeepSeekProbeSeconds), cts.Token);
-                if (gen != _connectionTestGen) return;
-                switch (probe.Outcome)
-                {
-                    case GenerationProbeOutcome.Generated:
-                        ShowConnectionResult($"DeepSeek 连接正常（首字 {probe.ElapsedMs / 1000.0:0.0} 秒）", true);
-                        break;
-                    case GenerationProbeOutcome.NoGeneration:
-                        ShowConnectionResult(
-                            $"DeepSeek 接受了请求，但 {DeepSeekProbeSeconds} 秒内没有开始生成 —— 服务端可能繁忙，可先换回本机 Ollama",
-                            false);
-                        break;
-                    default:
-                        ShowConnectionResult($"DeepSeek 拒绝了请求（HTTP {probe.StatusCode?.ToString() ?? "?"}），检查余额与 Key", false);
-                        break;
-                }
-            }
-            else
-            {
-                using var ollama = new OllamaTranslator(OllamaUrlBox.Text.Trim(), OllamaModelCombo.Text.Trim());
-                var available = await ollama.IsAvailableAsync(cts.Token);
-                if (gen != _connectionTestGen) return;
-                if (!available)
-                {
-                    ShowConnectionResult("Ollama 未响应，确认它正在运行", false);
-                    return;
-                }
-
-                var models = await ollama.ListModelsAsync(cts.Token);
-                if (gen != _connectionTestGen) return;
-
-                // 拉列表不该顺手改掉用户填的值 —— 先记下再还原。
-                var typed = OllamaModelCombo.Text;
-                OllamaModelCombo.ItemsSource = models;
-                OllamaModelCombo.Text = typed;
-
-                ShowConnectionResult($"连接正常，发现 {models.Count} 个模型", true);
-            }
-        }
-        catch (Exception ex)
-        {
-            if (gen == _connectionTestGen) ShowConnectionResult($"测试失败：{ex.Message}", false);
-        }
-        finally
-        {
-            if (ReferenceEquals(_connectionTestCts, cts)) _connectionTestCts = null;
-
-            // 过期的那次不碰按钮：换引擎时按钮已经放开了，新的一次可能正在跑。
-            if (gen == _connectionTestGen) TestConnectionButton.IsEnabled = true;
-        }
-    }
-
-    /// <summary>最近一次测试连接的任务。测试用：换引擎之后等它跑完，再看胶囊有没有冒出来。</summary>
-    internal Task? LastConnectionTest { get; private set; }
-
-    /// <summary>● 连接正常 · … —— 绿 / 琥珀 / 灰（进行中）。</summary>
-    private void ShowConnectionResult(string text, bool? ok)
-    {
-        ConnectionHint.Visibility = Visibility.Collapsed;
-        ConnectionPill.Visibility = Visibility.Visible;
-        ConnectionText.Text = text;
-        ConnectionDot.Fill = Brush(ok is null ? "Muted" : ok.Value ? "Green" : "Amber");
-    }
-
-    private void ResetConnectionResult()
-    {
-        // 换了引擎：正在跑的那次测试作废（结果不显示、请求取消），按钮放开给新引擎用。
-        _connectionTestGen++;
-        _connectionTestCts?.Cancel();
-        _connectionTestCts = null;
-        if (TestConnectionButton is not null) TestConnectionButton.IsEnabled = true;
-
-        if (ConnectionPill is null || ConnectionHint is null) return;
-        ConnectionPill.Visibility = Visibility.Collapsed;
-        ConnectionHint.Visibility = Visibility.Visible;
-        ConnectionHint.Text = EngineDeepSeek.IsChecked == true
-            ? "用上面的 Key 与模型发一次试探请求，确认 Key 与网络可用。"
-            : "确认 Ollama 正在运行；连上之后会顺便读出已装的模型。";
     }
 
     // ==================== 叠加层页 ====================
@@ -1676,7 +1486,7 @@ public partial class SettingsWindow : Window
 
     /// <summary>
     /// 把累计用量填进面板。
-    /// 本机 Ollama 不计费，只有走 API 的引擎才折算金额 —— 拿本地推理去乘单价是误导。
+    /// 只有 DeepSeek 折算金额：本机 Ollama 不计费，别家的价格各不相同 —— 拿它们去乘 DeepSeek 的单价是误导。
     /// 单价取界面上此刻的值（改了单价立刻重算），不取 _settings（载入期间还没写回）。
     /// </summary>
     private void RenderUsage()
@@ -1698,8 +1508,12 @@ public partial class SettingsWindow : Window
 
         var lines = _usage.Select(e =>
         {
-            var head = $"{e.Engine} · {e.Songs} 首 · 输入 {Tokens(e.PromptTokens)} / 输出 {Tokens(e.CompletionTokens)}";
+            var service = OnlineServiceCatalog.Find(e.Engine);
+            var head = $"{service?.Name ?? e.Engine} · {e.Songs} 首 · 输入 {Tokens(e.PromptTokens)} / 输出 {Tokens(e.CompletionTokens)}";
             if (e.Engine.Contains("Ollama", StringComparison.OrdinalIgnoreCase)) return head + " · 本机不计费";
+
+            // 单价只有一组，是 DeepSeek 的。套到别家头上算出来的金额是错的，不如不算。
+            if (service != OnlineServiceCatalog.DeepSeek) return head + " · 费用看服务商账单";
 
             var cost = (e.PromptTokens / 1e6 * priceIn) + (e.CompletionTokens / 1e6 * priceOut);
             return head + $" · 约 ¥{cost:0.####}";
@@ -1854,8 +1668,8 @@ public partial class SettingsWindow : Window
     {
         if (StatusDetail is null) return;
 
-        var engineLine = EngineDeepSeek.IsChecked == true
-            ? $"DeepSeek · {DeepSeekModelBox.Text.Trim()}"
+        var engineLine = EngineOnline.IsChecked == true
+            ? $"{ShownService.Name} · {(OnlineModelCombo.Text.Trim() is { Length: > 0 } model ? model : "还没选模型")}"
             : $"{(string.IsNullOrWhiteSpace(OllamaModelCombo.Text) ? "自动挑选" : OllamaModelCombo.Text.Trim())} · 本机";
 
         StatusDetail.Text = _cachedCount >= 0 ? $"{engineLine}\n缓存 {_cachedCount} 首" : engineLine;
