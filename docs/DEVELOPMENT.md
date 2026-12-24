@@ -147,6 +147,7 @@ UIA 的 Toggle / Invoke 会顺带把前台让给对方，点完要还回来（`F
 - 行高必须显式写进 `TextBlock.LineHeight`；XAML 里不要给那几个 TextBlock 加固定 `Margin`，行距全由 `layout.RowGap` 给。可用高度要扣掉 `Root` 那圈 6px 投影留白。
 - 内边距、列间距、封面上限必须随宽度连续（`Ramp`，先乘后除）。三区分栏要等居中那列追上堆叠档在 1100 宽处给歌词的宽度才分，否则门槛两侧歌词宽度差一倍。
 - 只能横向缩放，高度由设置钳制。缩放期间给 HWND 挂圆角区域，挂在 `WM_SIZING` 上（`WM_SIZE` 永远晚一步）。
+- 拖动是自己跟着鼠标挪窗口（`OnDragStart` / `DragTo`），**不要换回 `DragMove`**：Windows 贴靠长在系统的移动循环里，拖到屏幕边角会把歌词条撑成四分之一屏，排版却只按最高 200 设计。窗口的 `MaxHeight` 是第二道，挡 Win+方向键与别的窗口管理工具。
 - 锁定用逐点的 `HTTRANSPARENT`，不用 `WS_EX_TRANSPARENT`（那是整窗的，锁上就解不开了）。
 - 出帧判重要跟窗口上画着的那一帧比，不是上次算出来的那一帧（`BarFrameGate`）。`LyricFrame` 上只加值类型字段；`RubyLine` 与 `LineWordTiming` 自己实现了值相等，是例外。
 - 两句之间停在刚唱过的那一句，不设时限（`BarLineHold`），只滞后。

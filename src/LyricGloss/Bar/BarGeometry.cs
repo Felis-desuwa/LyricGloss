@@ -60,6 +60,13 @@ public static class BarGeometry
         return AtBottomRight(primary, w, h);
     }
 
+    /// <summary>
+    /// 拖动时窗口左上角该在哪（屏幕物理像素）：抓住的那一点始终贴着光标。
+    /// 抓点按 DIP 记、用此刻的缩放换回像素 —— 拖到缩放不同的屏幕上窗口会变大变小，按像素记的话光标就从抓住的地方滑开了。
+    /// </summary>
+    public static (int X, int Y) DragTarget(int cursorX, int cursorY, Vector grab, double dpiScale) =>
+        ((int)Math.Round(cursorX - grab.X * dpiScale), (int)Math.Round(cursorY - grab.Y * dpiScale));
+
     /// <summary>默认落点：主屏右下角。那里最不容易压住别人正在用的东西。</summary>
     private static Rect AtBottomRight(Rect screen, double width, double height) =>
         new(

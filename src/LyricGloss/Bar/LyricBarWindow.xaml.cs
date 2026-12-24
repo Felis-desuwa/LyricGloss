@@ -236,6 +236,10 @@ public partial class LyricBarWindow : Window
         _currentBackdrop = backdrop;
         InitializeComponent();
 
+        // 高度的上限写死在窗口上，不只是读配置时夹一下：系统贴靠、Win+方向键、别的窗口管理工具都是直接改 HWND 的
+        // 大小，配置那道夹不住。WPF 按它回 WM_GETMINMAXINFO，谁来改都越不过去。
+        MaxHeight = AppSettings.MaxBarHeight;
+
         // 圆角从 Plate 上读回来 —— 亚克力档与用户设置两种来源，这里不再各算一遍。
         _glow = new ChorusGlowLayer(ChorusGlow, Root, OriginalText, TranslationText, () => Plate.CornerRadius.TopLeft, OriginalRuby);
 
@@ -262,6 +266,9 @@ public partial class LyricBarWindow : Window
         FavoriteButton.Click += (_, _) => FavoriteRequested?.Invoke();
 
         MouseLeftButtonDown += OnDragStart;
+        MouseMove += OnDragMove;
+        MouseLeftButtonUp += (_, _) => EndDrag();
+        LostMouseCapture += (_, _) => EndDrag();
         MouseEnter += (_, _) =>
         {
             FadeControls(show: true);
@@ -773,6 +780,19 @@ public partial class LyricBarWindow : Window
         }
     }
 
+    /// <summary>正在拖着歌词条走。</summary>
+    private bool _dragging;
+
+    /// <summary>抓住的那一点离窗口左上角多远（DIP）。</summary>
+    private Vector _dragGrab;
+
+    /// <summary>
+    /// 拖动自己跟着鼠标挪，**不用 <c>DragMove</c>**。
+    ///
+    /// DragMove 走的是系统的移动循环，而 Windows 贴靠就长在那个循环里：拖到屏幕边角，歌词条会被撑成半屏
+    /// 或四分之一屏，排版却只按最高 <see cref="AppSettings.MaxBarHeight"/> 设计，多出来的全是空白
+    /// （用户 2026-12-23 的截图：990x555，封面和字还是原来那么大）。不进那个循环就没有贴靠，也没有贴靠预览框。
+    /// </summary>
     private void OnDragStart(object sender, MouseButtonEventArgs e)
     {
         if (_locked || e.ButtonState != MouseButtonState.Pressed) return;
@@ -780,15 +800,54 @@ public partial class LyricBarWindow : Window
         // 点在按钮上时不拖 —— 否则轻微的手抖会让点击变成拖动，按钮永远点不中。
         if (e.OriginalSource is DependencyObject source && IsWithinControls(source)) return;
 
-        try
+        if (!Win32.GetCursorPos(out var cursor) || !CaptureMouse()) return;
+        BeginDrag(cursor.X, cursor.Y);
+    }
+
+    private void OnDragMove(object sender, System.Windows.Input.MouseEventArgs e)
+    {
+        if (!_dragging) return;
+
+        // 抬起那一下没收到（锁屏、UAC 盖上来）：鼠标早松了，别让窗口接着粘在光标上。
+        if (e.LeftButton != MouseButtonState.Pressed)
         {
-            DragMove();
-        }
-        catch (InvalidOperationException)
-        {
-            // 极少数情况下鼠标已经抬起，DragMove 会抛。拖不动比崩掉好。
+            EndDrag();
+            return;
         }
 
+        if (Win32.GetCursorPos(out var cursor)) DragTo(cursor.X, cursor.Y);
+    }
+
+    /// <summary>坐标是屏幕物理像素（下同）。</summary>
+    internal void BeginDrag(int cursorX, int cursorY)
+    {
+        if (!Win32.GetWindowRect(_hwnd, out var rect)) return;
+
+        _dragGrab = new Vector(cursorX - rect.Left, cursorY - rect.Top) / _dpiScale;
+        _dragging = true;
+    }
+
+    internal void DragTo(int cursorX, int cursorY)
+    {
+        if (!_dragging || !Win32.GetWindowRect(_hwnd, out var rect)) return;
+
+        var (x, y) = BarGeometry.DragTarget(cursorX, cursorY, _dragGrab, _dpiScale);
+        if (x == rect.Left && y == rect.Top) return;
+
+        // 与系统的移动循环同样减负（摘投影、停频谱），真的挪动了才减：只点一下不该闪。
+        // 每一步都续命，停住 700ms 看门狗会先装回来。
+        BeginSizing();
+        Win32.SetWindowPos(_hwnd, nint.Zero, x, y, 0, 0,
+            Win32.SWP_NOSIZE | Win32.SWP_NOZORDER | Win32.SWP_NOOWNERZORDER | Win32.SWP_NOACTIVATE);
+    }
+
+    internal void EndDrag()
+    {
+        if (!_dragging) return;
+        _dragging = false;
+
+        if (IsMouseCaptured) ReleaseMouseCapture();
+        EndSizing();
         GeometryChanged?.Invoke();
     }
 
