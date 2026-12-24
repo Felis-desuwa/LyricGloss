@@ -8,7 +8,7 @@
 也可以换成一个**常驻置顶的歌词条**，把 Apple Music 收起来照样有词。<br>
 常驻托盘，不改动 Apple Music 本身。
 
-<img src="https://img.shields.io/badge/.NET-9.0-512BD4?style=flat-square&logo=dotnet&logoColor=white" alt=".NET 9">
+<img src="https://img.shields.io/badge/.NET-10.0-512BD4?style=flat-square&logo=dotnet&logoColor=white" alt=".NET 10">
 <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4?style=flat-square" alt="Windows 10 / 11">
 <img src="https://img.shields.io/badge/翻译-Ollama%20%C2%B7%20在线服务-2C9E5B?style=flat-square" alt="Ollama / 在线服务">
 <img src="https://img.shields.io/badge/license-GPL--3.0-blue?style=flat-square" alt="GPL-3.0">
@@ -60,23 +60,35 @@
 
 按 GPL-3.0 提供，不附带任何担保。以上不是法律意见。
 
-## 运行要求
+## 下载与运行
 
-- Windows 10 1809 或更高（开发与实测在 Windows 11）
-- .NET 9 桌面运行时
+到 [Releases](https://github.com/Felis-desuwa/LyricGloss/releases/latest) 下载 `LyricGloss.exe`，放到你想放的文件夹，双击运行。不用安装，也不用另外装 .NET；它常驻系统托盘。
+
+1. 右键托盘图标打开设置，在「翻译」页选本机 Ollama，或者选一家在线服务并填上自己的 Key。
+2. 在 Apple Music 里打开歌词页。
+
+程序没有代码签名，第一次运行时 Windows 可能会提示「已保护你的电脑」。不放心就[自己编译](#构建)。
+
+需要：
+
+- 64 位的 Windows 10 1809 或更高（开发与实测在 Windows 11）
 - Apple Music for Windows，并且有可以显示歌词的账号
 - 翻译后端二选一：本机 [Ollama](https://ollama.com/)，或一家在线服务的 API Key
 
 ## 构建
+
+需要 [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)。
 
 ```powershell
 dotnet build LyricGloss.sln -c Release
 dotnet test tests/LyricGloss.Tests/LyricGloss.Tests.csproj
 
 dotnet publish src/LyricGloss/LyricGloss.csproj -c Release -r win-x64 `
-  --self-contained false -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true `
-  -o publish
+  --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true `
+  -p:EnableCompressionInSingleFile=true -o publish
 ```
+
+最后一条打出来的就是 Releases 里那种自带 .NET 的单个 exe。
 
 改代码前请读 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)。`tools/UiaProbe` 是独立的探测工具，Apple Music 更新后译文不显示时用它定位。
 
