@@ -22,7 +22,9 @@ internal static class HighlightAbProbe
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool PrintWindow(nint hwnd, nint hdcBlt, uint nFlags);
 
-    private sealed record Sample(DateTime At, int Hovered, (int Index, double Value)[] Std, (int Index, double Value)[] Depth);
+    private sealed record Sample(
+        DateTime At, int Hovered, int Overlays,
+        (int Index, double Value)[] Std, (int Index, double Value)[] Depth, (int Index, double Value)[] Covered);
 
     public static void Run(LyricSelectors selectors, int seconds = 45)
     {
@@ -70,7 +72,9 @@ internal static class HighlightAbProbe
                     samples.Add(new Sample(
                         DateTime.Now,
                         hovered,
+                        host.Overlays.Count,
                         [.. visible.Select(l => (l.Index, HighlightDetector.MeasureContrast(data, rect, l)))],
+                        [.. visible.Select(l => (l.Index, HighlightDetector.MeasureInkDepth(data, rect, l, host.Overlays)))],
                         [.. visible.Select(l => (l.Index, HighlightDetector.MeasureInkDepth(data, rect, l)))]));
                 }
                 finally
@@ -101,6 +105,15 @@ internal static class HighlightAbProbe
                               + $"{si,6} {sr,5:F2}      {di,6} {dr,5:F2}  {sorted[0]:F0}/{(sorted.Length > 1 ? sorted[1] : 0):F0}/{median:F0}"
                               + (si != di ? "  ← 不一致" : "") + (s.Hovered >= 0 ? $"  悬停 {s.Hovered}" : ""));
         }
+
+        // 浮在歌词上的按钮（见 LyricOverlays）：抠掉它之前，它压着的那一行有多少次和当前行一样够格 / 比当前行还深。
+        static bool OnlyWhenCovered(Sample s, int index) =>
+            s.Covered.Single(d => d.Index == index).Value >= 1.5 * Median(s.Covered)
+            && s.Depth.Single(d => d.Index == index).Value < 1.5 * Median(s.Depth);
+        Console.WriteLine();
+        Console.WriteLine($"  浮在歌词上的按钮：{samples.Count(s => s.Overlays > 0)}/{samples.Count} 次读到；"
+                          + $"不抠的话多出一行够格 {samples.Count(s => s.Covered.Any(d => OnlyWhenCovered(s, d.Index)))} 次，"
+                          + $"判到别的行 {samples.Count(s => Winner(s.Covered).Index != Winner(s.Depth).Index)} 次");
 
         Console.WriteLine();
         Console.WriteLine("  门槛   标准差 判出 / 倒退 / 覆盖的行          深度 判出 / 倒退 / 覆盖的行");

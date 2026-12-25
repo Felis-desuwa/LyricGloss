@@ -28,4 +28,12 @@
     <EmbeddedResource Include="Assets/app.ico" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- 发布时许可文件跟着 exe 走：GPL 要求随程序附上许可全文，单文件里打包的微软组件也各有各的许可。
+         ExcludeFromSingleFile：要让人看得见，不能被塞进 exe。 -->
+    <None Include="../../LICENSE" Link="LICENSE" CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
+    <None Include="../../LICENSE-EXCEPTION.txt" Link="LICENSE-EXCEPTION.txt" CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
+    <None Include="../../THIRD-PARTY-NOTICES.txt" Link="THIRD-PARTY-NOTICES.txt" CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
+  </ItemGroup>
+
 </Project>

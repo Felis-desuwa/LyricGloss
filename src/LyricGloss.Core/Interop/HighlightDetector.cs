@@ -104,7 +104,9 @@ public sealed class HighlightDetector : IDisposable
     /// 刚发生过跳转（点击歌词 / 拖进度条 / 切歌）。此时上一次的结论已经作废，
     /// 不能再拿它兜底 —— 宁可这一帧不显示，也不能把跳转前那句留在屏幕上。
     /// </param>
-    public int Detect(nint hwnd, LyricSnapshot snapshot, int hoveredIndex, bool afterJump)
+    /// <param name="overlays">浮在歌词上的按钮（屏幕坐标），量深浅时抠掉。见 <see cref="LyricOverlays"/>。</param>
+    public int Detect(
+        nint hwnd, LyricSnapshot snapshot, int hoveredIndex, bool afterJump, IReadOnlyList<System.Windows.Rect>? overlays = null)
     {
         LastOnset = null;
         if (_disposed || !snapshot.HasLyrics)
@@ -147,9 +149,9 @@ public sealed class HighlightDetector : IDisposable
         }
 
         var endMs = LineOnsetObserver.NowMs();
-        var detected = Analyze(bitmap, windowRect, snapshot, hoveredIndex);
+        var detected = Analyze(bitmap, windowRect, snapshot, hoveredIndex, overlays);
 
-        // 最深的那一行离上一次采信的那一行太远时不马上信（换句那一拍会判到「新的一句 + 8」，见 HighlightContinuity）。
+        // 最深的那一行离上一次采信的那一行太远时不马上信（滚动、悬停改样式时会判到别处，见 HighlightContinuity）。
         detected = _continuity.Choose(
             detected, _passing.Contains, afterJump, PointerInPanel(snapshot), Environment.TickCount64, out var note);
         if (note is not null) LastDiagnostic += "｜" + note;
@@ -254,7 +256,9 @@ public sealed class HighlightDetector : IDisposable
     /// <summary>
     /// 逐可见行量墨色深度（<see cref="MeasureInkDepth"/>），交给 <see cref="Decide"/> 挑。
     /// </summary>
-    private int Analyze(Bitmap bitmap, Win32.RECT windowRect, LyricSnapshot snapshot, int hoveredIndex)
+    internal int Analyze(
+        Bitmap bitmap, Win32.RECT windowRect, LyricSnapshot snapshot, int hoveredIndex,
+        IReadOnlyList<System.Windows.Rect>? overlays = null)
     {
         _passing.Clear();
         _depths.Clear();
@@ -277,7 +281,7 @@ public sealed class HighlightDetector : IDisposable
                 // 则永远不会因为被鼠标划过而抢走显示权。
                 if (line.Index == hoveredIndex) continue;
 
-                var depth = MeasureInkDepth(data, windowRect, line);
+                var depth = MeasureInkDepth(data, windowRect, line, overlays);
                 depths.Add((line.Index, depth));
                 _depths[line.Index] = depth;
             }
@@ -413,13 +417,23 @@ public sealed class HighlightDetector : IDisposable
     /// 非当前行的 P95−P05 全都正好 107、当前行 213；而标准差 32–41 对 75，短句（6 个字）当前行的标准差常常凑不到中位数的 1.7 倍，
     /// 40 秒里 16、17、18 三句一次都没判出来。
     /// </summary>
-    public static unsafe double MeasureInkDepth(BitmapData data, Win32.RECT windowRect, LyricLine line)
+    /// <param name="overlays">浮在歌词上的按钮（屏幕坐标）：落在里面的像素不量，它的图标和当前行一样黑。</param>
+    public static unsafe double MeasureInkDepth(
+        BitmapData data, Win32.RECT windowRect, LyricLine line, IReadOnlyList<System.Windows.Rect>? overlays = null)
     {
         var x0 = Math.Max(0, (int)Math.Round(line.Rect.Left) - windowRect.Left);
         var y0 = Math.Max(0, (int)Math.Round(line.Rect.Top) - windowRect.Top);
         var x1 = Math.Min(data.Width, x0 + (int)Math.Round(line.Rect.Width));
         var y1 = Math.Min(data.Height, y0 + (int)Math.Round(line.Rect.Height));
         if (x1 <= x0 || y1 <= y0) return 0;
+
+        // 绝大多数行一块都碰不到，下面那层判断只在碰到的那一两行上跑。
+        var holes = overlays?
+            .Select(o => (
+                Left: (int)Math.Floor(o.Left) - windowRect.Left, Top: (int)Math.Floor(o.Top) - windowRect.Top,
+                Right: (int)Math.Ceiling(o.Right) - windowRect.Left, Bottom: (int)Math.Ceiling(o.Bottom) - windowRect.Top))
+            .Where(o => o.Left < x1 && o.Right > x0 && o.Top < y1 && o.Bottom > y0)
+            .ToArray() ?? [];
 
         var histogram = stackalloc int[256];
         var basePtr = (byte*)data.Scan0;
@@ -431,6 +445,10 @@ public sealed class HighlightDetector : IDisposable
             var row = basePtr + ((long)y * data.Stride);
             for (var x = x0; x < x1; x += 2)
             {
+                var hidden = false;
+                foreach (var hole in holes) hidden |= x >= hole.Left && x < hole.Right && y >= hole.Top && y < hole.Bottom;
+                if (hidden) continue;
+
                 var pixel = row + ((long)x * 4);
                 var luminance = (int)((0.0722 * pixel[0]) + (0.7152 * pixel[1]) + (0.2126 * pixel[2]) + 0.5);
                 histogram[Math.Clamp(luminance, 0, 255)]++;

@@ -41,7 +41,7 @@
 | **模型自己挑** | 填好 Key 就向服务商要此刻的模型列表，新的排在前面，点开后打字可以筛选。译文按模型分开存，换模型后以前译过的歌再放到时会重译 |
 | **可改提示词** | 直接编辑送给模型的系统提示词，带还原默认 |
 | **可导出** | 译文 LRC（时间轴边听边学）。**只有译文，不含原文歌词** |
-| **Discord 状态** | 在你的 Discord 资料上显示「正在听」。默认关，要填你自己的 Discord 应用 ID |
+| **Discord 状态** | 在你的 Discord 资料上显示「正在听」，暂停满一分钟自动撤掉。默认关，要填你自己的 Discord 应用 ID |
 
 默认关着、要自己打开的两项（设置 → 歌词条 → 效果，各自写明了读什么、存什么）：
 
@@ -50,7 +50,7 @@
 
 ## 使用前请知道
 
-这个程序做的是让已经呈现给你的歌词换个样子显示：用 Windows 的无障碍接口（UI Automation，读屏软件用的同一套公开 API）读歌词页、截自己屏幕上的画面判断唱到哪一行、另开一个叠加窗口显示译文，在你点了按钮时替你按 Apple Music 自己的对应按钮。**不注入代码、不改内存、不解密、不绕过任何 DRM，也不下载音乐。**
+这个程序做的是让已经呈现给你的歌词换个样子显示：用 Windows 的无障碍接口（UI Automation，读屏软件用的同一套公开 API）读歌词页、截自己屏幕上的画面判断唱到哪一行、另开一个叠加窗口显示译文，在你点了按钮时替你按 Apple Music 自己的对应按钮（「后台托管」默认关，开了之后它还会自己点开歌词页）。**不注入代码、不改内存、不解密、不绕过任何 DRM，也不下载音乐。**
 
 但有几件事要由你自己判断：
 
@@ -88,7 +88,7 @@ dotnet publish src/LyricGloss/LyricGloss.csproj -c Release -r win-x64 `
   -p:EnableCompressionInSingleFile=true -o publish
 ```
 
-最后一条打出来的就是 Releases 里那种自带 .NET 的单个 exe。
+最后一条打出来的就是 Releases 里那种自带 .NET 的单个 exe，旁边会有三份许可文件；要分发给别人的话请一起带上。
 
 改代码前请读 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)。`tools/UiaProbe` 是独立的探测工具，Apple Music 更新后译文不显示时用它定位。
 
@@ -124,12 +124,14 @@ dotnet publish src/LyricGloss/LyricGloss.csproj -c Release -r win-x64 `
 
 ## 隐私
 
-没有遥测，没有账号，没有服务器。下面是它会读什么、存什么、发什么。
+LyricGloss 自己没有遥测，没有账号，没有服务器。有一点来自它用的 .NET：单文件程序崩溃时，.NET 运行时会在 Windows 错误报告里多附一些信息，发不发给微软由你的 Windows 诊断设置决定。
+
+下面是它会读什么、存什么、发什么。
 
 **存在本机**（`%LOCALAPPDATA%\LyricGloss`）
 
-- `cache.db`：译文；开着离线歌词时还有听过的歌词原文与学到的时间轴。设置 → 诊断与数据里可以清空。
-- `settings.json`：各家的 API Key 用 DPAPI 加密后存放。
+- `cache.db`：译文；开着离线歌词时还有听过的歌词原文与学到的时间轴。设置 → 诊断与数据里可以清空，清空时会重写整个文件，不留残余。这个文件要是坏了，会改名留在原处（`cache.db.corrupt-日期时间`）再换新的，清空时一起删。
+- `settings.json`：各家的 API Key 用 DPAPI 加密后存放。读不懂时改名留底（`settings.json.bad-日期时间`），里面的 Key 同样是密文。
 - 诊断日志**从不写入歌词、译文、歌名**，只记行数、指纹、耗时、像素统计。
 
 **会发出去的**
@@ -182,7 +184,9 @@ docs/                   开发说明
 
 ## 许可与商标
 
-代码按 [GPL-3.0](LICENSE) 发布。许可只覆盖本仓库的代码，不涉及任何歌词、音乐或封面。
+代码按 [GPL-3.0](LICENSE) 发布，另附一条[附加许可](LICENSE-EXCEPTION.txt)：允许把它和 .NET、Windows SDK 里那几个不开源的微软组件打包在一起分发。Releases 里的 exe 就是这样打包的，这几个组件仍按微软自己的许可走，清单见[第三方声明](THIRD-PARTY-NOTICES.txt)。
+
+许可只覆盖本仓库的代码，不涉及任何歌词、音乐或封面。
 
 Apple Music is a trademark of Apple Inc., registered in the U.S. and other countries and regions. LyricGloss 是独立项目，未经 Apple Inc. 授权、赞助或以其它方式认可。文中提到的其它产品名属于各自的权利人。
 

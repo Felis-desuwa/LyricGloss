@@ -8,8 +8,9 @@ namespace LyricGloss.Bar;
 
 /// <summary>
 /// 副歌灯管跟着逐字走时，原文每个字（<see cref="LineWordTiming"/> 的文本元素）画在哪儿：按行分好、每行从左到右。
-/// 坐标是那段字自己的（<see cref="TextBlock"/> 或 <see cref="RubyLineView"/> 的本地 DIP）—— 字在滚（<see cref="MarqueeLane"/>）
-/// 时平移挂在外面那层，这里的坐标不变，所以只在排版之后算一次，不是每帧。
+/// 坐标是那段字自己的（<see cref="TextBlock"/> 或 <see cref="RubyLineView"/> 的本地 DIP，**一律从左边量起**，见 <see cref="LeftBased"/>）——
+/// 字在滚（<see cref="MarqueeLane"/>）时平移挂在外面那层，这里的坐标不变，所以只在排版之后算一次，不是每帧。
+/// 从右到左的句子先唱的字在右边：字盒照样从左到右排好，每个盒子带着自己是第几个字，亮起来自然是从右往左。
 /// </summary>
 internal sealed class WordGeometry
 {
@@ -54,7 +55,7 @@ internal sealed class WordGeometry
             var middle = box.Top + (box.Height / 2);
             if (current.Count > 0 && middle > bottom)
             {
-                rows.Add(Row(current, boxes, top, bottom));
+                rows.Add(Row(current, boxes, top, bottom, LeftBased.IsMirrored(source)));
                 current.Clear();
             }
 
@@ -72,13 +73,14 @@ internal sealed class WordGeometry
             current.Add(e);
         }
 
-        rows.Add(Row(current, boxes, top, bottom));
+        rows.Add(Row(current, boxes, top, bottom, LeftBased.IsMirrored(source)));
         return new WordGeometry(key, rows, words.ElementCount);
     }
 
-    private static WordRow Row(List<int> elements, Rect[] boxes, double top, double bottom)
+    private static WordRow Row(List<int> elements, Rect[] boxes, double top, double bottom, bool rightToLeft)
     {
-        var sorted = elements.OrderBy(e => boxes[e].Left).ToArray();
+        // 左边一样的（连字里不占宽的那个）按读的次序：从右到左的句子后面的字在左。
+        var sorted = elements.OrderBy(e => boxes[e].Left).ThenBy(e => rightToLeft ? -e : 0).ToArray();
         return new WordRow(top, bottom, sorted, [.. sorted.Select(e => (boxes[e].Left, boxes[e].Right))]);
     }
 
@@ -116,9 +118,9 @@ internal sealed class WordGeometry
                 }
 
                 // 同一行：两个插入点之间就是这个字。不在同一行（不该发生）：只留起点那一侧的一条细线。
-                boxes[e] = Math.Abs(a.Top - b.Top) < 0.5
+                boxes[e] = LeftBased.Of(text, Math.Abs(a.Top - b.Top) < 0.5
                     ? new Rect(Math.Min(a.X, b.X), Math.Min(a.Top, b.Top), Math.Abs(b.X - a.X), Math.Max(a.Height, b.Height))
-                    : new Rect(a.X, a.Top, 0, a.Height);
+                    : new Rect(a.X, a.Top, 0, a.Height));
             }
         }
         catch (InvalidOperationException)

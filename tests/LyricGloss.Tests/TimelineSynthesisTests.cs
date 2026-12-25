@@ -115,6 +115,60 @@ public class TimelineSynthesisTests
         Assert.Equal(AnchorBasis.Learned, composed.Basis[21]);
     }
 
+    /// <summary>
+    /// 认错行的那几遍会连着记错一串（2026-12-24：一首 45 行的歌学到 35 行，22 行早了 29–50 秒）。错的占多数时中位数就是错的，
+    /// 不倒挂的最长一串也是错的那串 —— 原来一个都否决不掉，推算时歌词条提前半分钟换行。
+    /// </summary>
+    [Fact]
+    public void 错的锚点占多数时照样认得出来()
+    {
+        var begins = Enumerable.Range(0, 30).Select(i => 10_000L + (i * 4_000)).ToArray();
+        var learned = begins.Select((b, i) => i is >= 8 and < 26 ? b - 33_000 : b - 1_300).ToArray();
+
+        var composed = TimelineSynthesis.Compose(learned, TimelineFixtures.Structure("FP", begins), 30, Global);
+
+        Assert.Equal(18, composed.Vetoed);
+        for (var i = 0; i < 30; i++)
+        {
+            Assert.InRange(composed.Offsets[i], begins[i] - 1_300, begins[i]);
+            Assert.Equal(i is >= 8 and < 26 ? AnchorBasis.Ttml : AnchorBasis.Learned, composed.Basis[i]);
+        }
+
+        // 补洞用的常量按剩下的对的算，不许被错的那串带偏。
+        Assert.Equal(Math.Max(-1_300, Global.CenterMs) + TimelineSynthesis.MarginMs, composed.OffsetMs);
+    }
+
+    /// <summary>
+    /// lrclib 播种的歌自己的常量在 0 附近，比全局晚 1.2 秒：早多少要拿它自己的常量量。拿全局的量，早 3.6 秒的那行就漏过去了。
+    /// </summary>
+    [Fact]
+    public void 早多少按这首自己的常量量()
+    {
+        var begins = Enumerable.Range(0, 10).Select(i => 20_000L + (i * 5_000)).ToArray();
+        var learned = begins.ToArray();
+        learned[6] -= 3_600;
+
+        var composed = TimelineSynthesis.Compose(learned, TimelineFixtures.Structure("FP", begins), 10, Global);
+
+        Assert.Equal(1, composed.Vetoed);
+        Assert.Equal(AnchorBasis.Ttml, composed.Basis[6]);
+    }
+
+    /// <summary>只学到一两行（没有自己的常量）而且是错的：拿全局的当尺子照样否决。</summary>
+    [Fact]
+    public void 只学到一行而且错了也否决()
+    {
+        var begins = Enumerable.Range(0, 10).Select(i => 20_000L + (i * 4_000)).ToArray();
+        var learned = None(10);
+        learned[8] = 9_000;
+
+        var composed = TimelineSynthesis.Compose(learned, TimelineFixtures.Structure("FP", begins), 10, Global);
+
+        Assert.Equal(1, composed.Vetoed);
+        Assert.Equal(0, composed.Learned);
+        Assert.True(composed.Offsets[8] > begins[8] - 1_300);
+    }
+
     [Fact]
     public void TTML起点为零的行不补()
     {

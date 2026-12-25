@@ -13,7 +13,6 @@ using LyricGloss.Core.Interop;
 using LyricGloss.Core.Lyrics;
 using LyricGloss.Core.Rendering;
 using LyricGloss.Settings;
-using Forms = System.Windows.Forms;
 // UseWPF 与 UseWindowsForms 同时开着，这几个名字二义
 using Brush = System.Windows.Media.Brush;
 using Color = System.Windows.Media.Color;
@@ -151,6 +150,9 @@ public partial class LyricBarWindow : Window
     private bool _hasLyric;
     private bool _fadingOut;
 
+    /// <summary>这次淡出是什么时候开始的（<see cref="Environment.TickCount64"/>）。</summary>
+    private long _fadingSinceMs;
+
     /// <summary>窗口已经销毁。挡住关闭之后还打进来的调用，见 <see cref="OnClosed"/>。</summary>
     private bool _closed;
 
@@ -276,7 +278,9 @@ public partial class LyricBarWindow : Window
         };
         MouseLeave += (_, _) => FadeControls(show: false);
         SizeChanged += (_, _) => ApplyLayout();
-        LocationChanged += (_, _) => GeometryChanged?.Invoke();
+
+        // 不挂 LocationChanged：拖动每挪一步它就响一次，而那头是整份配置写盘（拖一下写了两百多次）。
+        // 位置与尺寸什么时候算「变了」见 GeometryChanged。
     }
 
     /// <summary>
@@ -337,7 +341,12 @@ public partial class LyricBarWindow : Window
     /// </summary>
     public event Action? CloseRequested;
 
-    /// <summary>位置或尺寸变了，宿主该把它存进配置。</summary>
+    /// <summary>
+    /// **用户**把位置或尺寸改完了（松手、缩放结束、摆回默认位置），宿主该把它存进配置。
+    ///
+    /// 只在改完时响一次，途中不响；拖到一半被打断（丢了鼠标捕获、窗口被藏、关窗、看门狗收尾）也会响，见 <see cref="FlushGeometry"/>。
+    /// 系统替它挪的（换屏幕缩放、拔掉显示器）不响：那不是用户选的位置，存下来的话显示器接回来也回不到原处。
+    /// </summary>
     public event Action? GeometryChanged;
 
     /// <summary>上一曲。窗口自己不碰播放器，交给持有 SMTC 会话的那一层。</summary>
@@ -371,6 +380,8 @@ public partial class LyricBarWindow : Window
 
         source.AddHook(HitTestHook);
         source.AddHook(SizingHook);
+
+        ApplyPlacement();
 
         if (_backdrop == BarBackdrop.Acrylic)
         {
@@ -476,7 +487,8 @@ public partial class LyricBarWindow : Window
 
         // 万一是在缩放途中被关掉的：把兜底定时器停了、把摘下来的东西还回去。
         // 窗口都要没了，区域已经无所谓，但那条定时器和 _spectrumTimer 一样挂在
-        // Dispatcher 上而不是窗口上，不停就会永远跑下去。
+        // Dispatcher 上而不是窗口上，不停就会永远跑下去。拖到一半被关掉的位置也在这里补存。
+        EndDrag();
         EndSizing();
 
         // Stop() 才是关键：它把定时器从 Dispatcher 的队列里摘掉。
@@ -596,6 +608,8 @@ public partial class LyricBarWindow : Window
             // 单步最大 135px。渲染并没有落后，落后的是我挂区域的时机。
             case Win32.WM_SIZING:
             {
+                MarkGeometryTouched();
+
                 // WM_SIZING 只在模态缩放循环里发，所以收到它就说明**还在循环里**：
                 // 看门狗先前若已收过尾（用户按着鼠标停住超过 700ms 时它会先收尾），
                 // 这里重新进入缩放状态，区域、减负、藏光一起挂回去。BeginSizing 也负责给看门狗续命。
@@ -627,6 +641,8 @@ public partial class LyricBarWindow : Window
                 break;
 
             case Win32.WM_MOVING:
+                MarkGeometryTouched();
+
                 // 拖着移动超过 0.7 秒时，投影与频谱不该被看门狗提前装回。
                 if (_sizing) RestartSizingWatchdog();
                 break;
@@ -708,6 +724,9 @@ public partial class LyricBarWindow : Window
         // 副歌灯管单独看：缩放前定时器可能是停着的（灯稳稳亮着），缩放中途换到副歌、开始通电时 Render 不开定时器。
         // 它按自己的钟现算，晚接上的那几拍会直接追到此刻。
         EnsureGlowFrames();
+
+        // 只改宽度的那条路就在这里存：缩放没有别的「松手」可等。
+        FlushGeometry();
     }
 
     private void ApplySizingRegion(int width, int height)
@@ -837,6 +856,7 @@ public partial class LyricBarWindow : Window
         // 与系统的移动循环同样减负（摘投影、停频谱），真的挪动了才减：只点一下不该闪。
         // 每一步都续命，停住 700ms 看门狗会先装回来。
         BeginSizing();
+        MarkGeometryTouched();
         Win32.SetWindowPos(_hwnd, nint.Zero, x, y, 0, 0,
             Win32.SWP_NOSIZE | Win32.SWP_NOZORDER | Win32.SWP_NOOWNERZORDER | Win32.SWP_NOACTIVATE);
     }
@@ -848,6 +868,29 @@ public partial class LyricBarWindow : Window
 
         if (IsMouseCaptured) ReleaseMouseCapture();
         EndSizing();
+
+        // 中途停住超过 700ms 时看门狗先收过尾，EndSizing 就什么都不做：这里补一次。已经报过的不会再报。
+        FlushGeometry();
+    }
+
+    /// <summary>用户动过位置或尺寸、还没报出去。</summary>
+    private bool _geometryDirty;
+
+    /// <summary>用户亲手挪了 / 拉了一步：等收尾时报；程序自己还没落实的落点（<see cref="_placement"/>）就此作废。</summary>
+    private void MarkGeometryTouched()
+    {
+        _geometryDirty = true;
+        _placement = null;
+    }
+
+    /// <summary>
+    /// 用户动过就报一次 <see cref="GeometryChanged"/>。拖动与缩放的每条收尾路径都调它，动过一次只报一次；
+    /// 只点一下没挪的不报。看门狗在拖动途中收尾时也报（之后真的再也收不到松手的话，至少停住时的位置存下来了）。
+    /// </summary>
+    private void FlushGeometry()
+    {
+        if (!_geometryDirty) return;
+        _geometryDirty = false;
         GeometryChanged?.Invoke();
     }
 
@@ -933,21 +976,89 @@ public partial class LyricBarWindow : Window
     /// 按配置摆放，并校验它还落在某块屏幕上。
     /// 副屏拔掉、分辨率改小、配置被手改，都会让歌词条跑到永远看不见的地方。
     /// </summary>
-    public void RestoreGeometry(AppSettings settings)
-    {
+    public void RestoreGeometry(AppSettings settings) =>
         // 配置里存 null 表示"还没摆过"；BarGeometry 那边用 NaN 表达同一件事，
         // 它是纯函数、不该知道配置的序列化形状。
-        var rect = BarGeometry.Resolve(
+        MoveTo(BarGeometry.Place(
             settings.BarLeft ?? double.NaN,
             settings.BarTop ?? double.NaN,
             settings.BarWidth,
             settings.BarHeight,
-            WorkAreas());
+            Screens(),
+            settings.BarScale ?? double.NaN));
 
-        Left = rect.Left;
-        Top = rect.Top;
-        Width = rect.Width;
-        Height = rect.Height;
+    /// <summary>
+    /// 摆回默认位置：主屏右下角，宽度不变（托盘上的入口，歌词条跑到看不见的地方时用）。锁着、藏着都照样挪；会存。
+    /// </summary>
+    public void ResetPosition()
+    {
+        if (_closed) return;
+        EndDrag();
+        MoveTo(BarGeometry.Default(Width, Height, Screens()));
+        _geometryDirty = true;
+        FlushGeometry();
+    }
+
+    /// <summary>屏幕列表从哪来。测试换成固定的几块（本机只有一块 100% 的屏，而且测试窗口不能出现在它上面）。</summary>
+    internal Func<IReadOnlyList<BarScreen>> Screens { get; set; } = BarScreens.Current;
+
+    /// <summary>还没落实的落点。建句柄之前只能先记着，见 <see cref="ApplyPlacement"/>。</summary>
+    private BarPlacement? _placement;
+
+    private void MoveTo(BarPlacement target)
+    {
+        _placement = target;
+        Width = target.Width;
+        Height = target.Height;
+
+        if (_hwnd != nint.Zero)
+        {
+            ApplyPlacement();
+            return;
+        }
+
+        // 句柄还没建：给 WPF 一个大致的位置，好让窗口一开始就建在对的那块屏幕上。
+        Left = target.Left;
+        Top = target.Top;
+    }
+
+    /// <summary>
+    /// 按物理像素把窗口摆到 <see cref="_placement"/>，不靠 <c>Left / Top</c>。
+    ///
+    /// <c>Left / Top</c> 用谁的缩放解释前后不一致：建句柄之前，WPF 逐块屏幕拿「物理矩形 ÷ 那块屏自己的缩放」去套这个点，
+    /// 第一块套得上的算数，一块都套不上就交给系统随便放；建好之后一律按窗口此刻所在屏幕的缩放。几块屏幕缩放不同时，
+    /// 同一个数前后能指到两个地方。物理像素只有一种意思。
+    ///
+    /// 摆两遍：先只挪位置，挪到缩放不同的屏幕上时系统会通知 WPF 按新缩放改大小；再核对一遍，还差着就连大小一起写。
+    /// </summary>
+    private void ApplyPlacement()
+    {
+        if (_placement is not { } target || _hwnd == nint.Zero) return;
+
+        SettleAt(target);
+
+        // 隐藏着的窗口换屏时，缩放变化的通知可能要到显示那一刻才来，来了之后系统会按它自己的建议再摆一次。
+        // 露出来之后再核对一遍；期间被用户拖过就不再管。
+        Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
+        {
+            if (_closed || _placement != target) return;
+            _placement = null;
+            SettleAt(target);
+        });
+    }
+
+    private void SettleAt(BarPlacement target)
+    {
+        const uint Flags = Win32.SWP_NOZORDER | Win32.SWP_NOOWNERZORDER | Win32.SWP_NOACTIVATE;
+
+        for (var pass = 0; pass < 2; pass++)
+        {
+            if (!Win32.GetWindowRect(_hwnd, out var now)) return;
+            if (now.Left == target.X && now.Top == target.Y && now.Width == target.PixelWidth && now.Height == target.PixelHeight) return;
+
+            Win32.SetWindowPos(_hwnd, nint.Zero, target.X, target.Y, target.PixelWidth, target.PixelHeight,
+                pass == 0 ? Flags | Win32.SWP_NOSIZE : Flags);
+        }
     }
 
     public void SaveGeometry(AppSettings settings)
@@ -956,45 +1067,10 @@ public partial class LyricBarWindow : Window
 
         settings.BarLeft = Left;
         settings.BarTop = Top;
+        settings.BarScale = _dpiScale;
         settings.BarWidth = Width;
         settings.BarHeight = Height;
     }
-
-    /// <summary>
-    /// 各显示器的工作区，换算成 WPF 逻辑单位。
-    ///
-    /// 混合 DPI 下这个换算只对主屏严格成立：副屏缩放不同的话，算出来的矩形会偏。
-    /// 但这里只用来回答"这个窗口还看得见吗"，偏一点最坏的结果是把一个其实可见的窗口
-    /// 挪回主屏 —— 比让它消失好得多，所以不为此引入一整套 per-monitor 换算。
-    /// </summary>
-    private IReadOnlyList<Rect> WorkAreas()
-    {
-        var scale = _dpiScale > 0 ? _dpiScale : 1.0;
-        List<Rect> areas = [];
-
-        try
-        {
-            var primary = Forms.Screen.PrimaryScreen;
-            if (primary is not null) areas.Add(ToLogical(primary.WorkingArea, scale));
-
-            foreach (var screen in Forms.Screen.AllScreens)
-            {
-                if (screen.Primary) continue;
-                areas.Add(ToLogical(screen.WorkingArea, scale));
-            }
-        }
-        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
-        {
-            // 远程会话切换时枚举显示器会短暂失败。退回 WPF 自己报的工作区。
-        }
-
-        if (areas.Count == 0) areas.Add(SystemParameters.WorkArea);
-
-        return areas;
-    }
-
-    private static Rect ToLogical(System.Drawing.Rectangle rect, double scale) =>
-        new(rect.Left / scale, rect.Top / scale, rect.Width / scale, rect.Height / scale);
 
     // ==================== 渲染 ====================
 
@@ -1079,7 +1155,7 @@ public partial class LyricBarWindow : Window
         // **只能是一条**：两条 30ms 的定时器各自 InvalidateVisual 的话，分层窗口一拍可能推两次
         // UpdateLayeredWindow，整面的代价付两遍。两边都不要帧了才停。
         // 底鼓来了会提前推一拍（KickFrame），推完把这条定时器重新对齐，还是一条。
-        timer.Tick += (_, _) => RunFrame(timer);
+        timer.Tick += ErrorNet.Steady(() => RunFrame(timer));
         return timer;
     }
 
@@ -1176,8 +1252,8 @@ public partial class LyricBarWindow : Window
     {
         Volatile.Write(ref _kickFramePosted, 0);
 
-        // 缩放中定时器停着，那时不画（EndSizing 会按要不要帧接回来）。
-        if (_closed || _sizing) return;
+        // 缩放中定时器停着，那时不画（EndSizing 会按要不要帧接回来）；藏着的时候也不画。
+        if (_closed || _sizing || _asleep) return;
 
         // 先取出来：副歌灯管拿到这一下才知道自己要不要帧（灯稳稳亮着、没有底鼓时定时器是停着的）。
         DrainKicks();
@@ -1196,12 +1272,56 @@ public partial class LyricBarWindow : Window
         timer.Start();
     }
 
-    /// <summary>把那条 30ms 的定时器开起来（频谱、纯音乐动效、副歌灯管、滚动的歌词共用）。</summary>
+    /// <summary>
+    /// 把那条 30ms 的定时器开起来（频谱、纯音乐动效、副歌灯管、滚动的歌词共用）。
+    /// 除了 <see cref="KickFrame"/> 都从这里开，所以「藏着就不开」只要守这一处：要帧的那几方各有各的入口，
+    /// 其中 <see cref="SyncStage"/> 每拍都来，藏着时照样来。
+    /// </summary>
     private void StartFrameTimer()
     {
-        if (_closed) return;
+        if (_closed || _asleep) return;
         _spectrumTimer ??= CreateSpectrumTimer();
         _spectrumTimer.Start();
+    }
+
+    /// <summary>
+    /// 藏好了（淡出走完、窗口已经 Hide）。这期间不出帧、不画流动封面。
+    ///
+    /// 不能指望「要不要帧」自己变成否：藏着的时候控制器不出帧（<c>BarFrameGate</c>），窗口记着的还是藏起来之前那一刻的
+    /// 「在放」，动效、灯管、滚到一半的歌词就一直要帧 —— 实测藏着 3 秒里新建 36 张流动封面、吃 60–125ms CPU。
+    /// </summary>
+    private bool _asleep;
+
+    /// <summary>那条定时器此刻开着没有。测试用。</summary>
+    internal bool FramesRunning => _spectrumTimer is { IsEnabled: true };
+
+    private void Sleep()
+    {
+        if (_asleep || _closed) return;
+        _asleep = true;
+
+        EndSizing();
+        FlushGeometry();
+        _spectrumTimer?.Stop();
+        _stageKicks.Clear();
+
+        // 播到一半的换行消散直接收场：它自己订阅着 CompositionTarget.Rendering，藏起来之后没有人看。
+        Dissolve.Cancel();
+        _stage.Sleep();
+    }
+
+    /// <summary>
+    /// 要露出来了：流动封面当场按此刻的封面与配色补一张，谁还要帧就把定时器接上。
+    /// 滚到一半的歌词靠这里接着滚 —— 同一句的话随后那次 Render 不引起排版，没有别人会来开定时器。
+    /// </summary>
+    private void Wake()
+    {
+        if (!_asleep) return;
+        _asleep = false;
+
+        _stage.Wake();
+        _lastFrameAt = _frameClock.Elapsed.TotalSeconds;
+        if (_spectrum is not null || _spectrumCollapsing || _stage.NeedsFrames || _glow.NeedsFrames || MarqueeMoving) StartFrameTimer();
     }
 
     /// <summary>
@@ -1501,7 +1621,7 @@ public partial class LyricBarWindow : Window
     {
         ApplySettings(settings);
 
-        TitleText.Text = frame.Track.Title.Length > 0 ? frame.Track.Title : "未在播放";
+        SetText(TitleText, frame.Track.Title.Length > 0 ? frame.Track.Title : "未在播放");
         if (_hasTrack == frame.Track.IsEmpty)
         {
             _hasTrack = !frame.Track.IsEmpty;
@@ -1509,7 +1629,7 @@ public partial class LyricBarWindow : Window
         }
 
         PeekFavoriteOnTrackChange(frame.Track);
-        MetaText.Text = BuildMeta(frame, showAlbum: true);
+        SetText(MetaText, BuildMeta(frame, showAlbum: true));
 
         // 这一句要不要亮副歌光。设置开关已经在控制器里并进 IsChorus 了；
         // 没有字就没有光（那也不会是副歌行 —— 检测器从不标空行）。
@@ -1531,7 +1651,7 @@ public partial class LyricBarWindow : Window
         // 文本没变就不赋值：赋值会触发一次完整的排版，而这个方法每一拍都会被调到。
         if (frame.Original != _lastOriginal)
         {
-            OriginalText.Text = frame.Original;
+            SetText(OriginalText, frame.Original);
             _lastOriginal = frame.Original;
         }
 
@@ -1546,7 +1666,7 @@ public partial class LyricBarWindow : Window
 
         if (frame.Translation != _lastTranslation)
         {
-            TranslationText.Text = frame.Translation;
+            SetText(TranslationText, frame.Translation);
             _lastTranslation = frame.Translation;
         }
 
@@ -1566,7 +1686,7 @@ public partial class LyricBarWindow : Window
         // 它只在超宽高窗上出现，而那正是最不容易被顺手测到的一档。
         if (frame.Previous != _lastPrevious)
         {
-            PreviousText.Text = frame.Previous;
+            SetText(PreviousText, frame.Previous);
             _lastPrevious = frame.Previous;
         }
 
@@ -1640,7 +1760,7 @@ public partial class LyricBarWindow : Window
             double x;
             try
             {
-                x = element.TransformToAncestor(LyricZone).Transform(new Point(0, 0)).X;
+                x = LeftBased.TopLeft(element, LyricZone).X;
             }
             catch (InvalidOperationException)
             {
@@ -1792,9 +1912,19 @@ public partial class LyricBarWindow : Window
 
         // 并排档下这两个是**横着**排的，上边距会把它们各自往下推一截，
         // 于是同一行的原文与译文对不齐。横排时行距由 LyricDivider 的左右 Margin 给。
+        //
+        // **每一栏的第一行上面不留行距**，BarLayout 就是这么算的（「第一行不收行间距」）。原来原文那一行一律留：
+        // 曲名被挤掉时（矮条、字号调大）它就是第一行，整栏平白高出一个行距 —— 748×100 字号 17 要 54、只有 50，
+        // 布局从上下各裁掉一截，译文的底被切；放得下的时候字也比居中低两三个像素。上一句自己在下面留了行距，同理不再留。
         var lyricGap = layout.SideBySide ? new Thickness(0) : new Thickness(0, layout.RowGap, 0, 0);
-        OriginalRow.Margin = lyricGap;
-        TranslationRow.Margin = lyricGap;
+        var titleAbove = layout.ShowTitle && !layout.ThreeZone;
+        var originalShown = layout.ShowOriginal && OriginalText.Text.Length > 0;
+        OriginalRow.Margin = titleAbove ? lyricGap : new Thickness(0);
+        TranslationRow.Margin = titleAbove || originalShown ? lyricGap : new Thickness(0);
+
+        // 并排档横着排，给每一行的宽度是无穷，超出歌词区的从右边硬切。从右到左的句子句首就在右边，切掉的正好是开头：
+        // 给它封个顶，放不下就照堆叠档那样从句首滚。从左到右的照旧。
+        OriginalRow.MaxWidth = layout.SideBySide && LeftBased.IsMirrored(OriginalText) ? layout.LyricWidth : double.PositiveInfinity;
 
         OriginalText.MaxHeight = LinesCap(layout.OriginalSize, layout.OriginalMaxLines);
         TranslationText.MaxHeight = LinesCap(layout.TranslationSize, layout.TranslationMaxLines);
@@ -1811,7 +1941,6 @@ public partial class LyricBarWindow : Window
 
         // 没有歌词时这两块要真的收起来，而不是留着一行空高度。
         // 原文两种画法只露一种：标罗马音而且排得下头上那一条时露逐词那种，否则照旧（排不下就不标，字照样在）。
-        var originalShown = layout.ShowOriginal && OriginalText.Text.Length > 0;
         var rubyShown = originalShown && layout.ShowRuby && _ruby is not null;
         OriginalText.Visibility = originalShown && !rubyShown ? Visibility.Visible : Visibility.Collapsed;
         OriginalRuby.Visibility = rubyShown ? Visibility.Visible : Visibility.Collapsed;
@@ -1871,7 +2000,7 @@ public partial class LyricBarWindow : Window
         SyncHideButton();
 
         var meta = frame is null ? MetaText.Text : BuildMeta(frame, layout.ShowAlbum);
-        MetaText.Text = meta;
+        SetText(MetaText, meta);
         MetaText.Visibility = layout.ShowMeta && meta.Length > 0
             ? Visibility.Visible
             : Visibility.Collapsed;
@@ -2003,6 +2132,22 @@ public partial class LyricBarWindow : Window
     /// </summary>
     private static double LinesCap(double fontSize, int lines) => (BarLayout.Line(fontSize) * lines) + 0.5;
 
+    /// <summary>
+    /// 写一段字，方向按它自己的内容定（<see cref="TextDirection"/>）：阿拉伯语、希伯来语的句子按从右到左的段落排，
+    /// 句末标点在左边、折行从右边起、放不下时省略号在左边。原文与译文各按各的 —— 原文是阿拉伯语、译文是中文是常事。
+    ///
+    /// **从右到左的那一块照样贴着这一栏的左边**，不推到右边去：封面、曲名、译文、「≈」全从左边那条线起，
+    /// 推过去的话宽一点的歌词条上原文与译文隔着几百像素，悬停时的按钮还正好压住句首。块有多宽就占多宽，
+    /// 折成两行时两行在块里靠右对齐。撑满一栏在滚的时候没有差别：句首本来就在右端。
+    /// </summary>
+    private static void SetText(System.Windows.Controls.TextBlock block, string text)
+    {
+        block.Text = text;
+        var rightToLeft = TextDirection.IsRightToLeft(text);
+        block.FlowDirection = rightToLeft ? System.Windows.FlowDirection.RightToLeft : System.Windows.FlowDirection.LeftToRight;
+        block.HorizontalAlignment = rightToLeft ? System.Windows.HorizontalAlignment.Left : System.Windows.HorizontalAlignment.Stretch;
+    }
+
     private static void Apply(System.Windows.Controls.TextBlock block, double fontSize)
     {
         block.FontSize = fontSize;
@@ -2026,25 +2171,38 @@ public partial class LyricBarWindow : Window
     public void SetVisible(bool visible, AppSettings settings)
     {
         // 藏着的时候帧不画，副歌逐字的钟收不到暂停：藏起来就先停表（见 ChorusGlowLayer.PauseWords）。每拍都会来，幂等。
-        if (!visible) _glow.PauseWords();
+        // 正拖着时被藏起来：松手的消息不一定收得到，当场收尾、存下来。
+        if (!visible)
+        {
+            _glow.PauseWords();
+            EndDrag();
+        }
 
         if (visible == _shown && IsVisible == visible) return;
+
+        // 已经在淡出了：别重开。控制器每拍都来一次（急速档 50ms），每次都从此刻的不透明度重开一段 180ms 的话越走越慢，
+        // 头一段到点收窗口时还有两三成没褪完，啪地一下没了。超过一秒还没藏好才当它没走完，重来一次。
+        if (!visible && _fadingOut && Environment.TickCount64 - _fadingSinceMs < 1000) return;
         _shown = visible;
 
         if (visible)
         {
             _fadingOut = false;
+            Wake();
             Show();
             Animate(OpacityProperty, settings.BarOpacity, FadeMilliseconds);
             return;
         }
 
         _fadingOut = true;
+        _fadingSinceMs = Environment.TickCount64;
         var fade = new DoubleAnimation(0, TimeSpan.FromMilliseconds(FadeMilliseconds));
         fade.Completed += (_, _) =>
         {
             _fadingOut = false;
-            if (!_shown) Hide();
+            if (_shown) return;
+            Hide();
+            Sleep();
         };
 
         BeginAnimation(OpacityProperty, fade);

@@ -12,6 +12,9 @@ namespace LyricGloss.Core.Translation;
 /// 1. 协议层 —— 用行号做键，模型只填空不划分边界；
 /// 2. 校验层 —— 返回的键集合必须是请求的子集，多出来的键直接丢弃，缺失的键单独重试一次；
 /// 3. 兜底   —— 仍然拿不到的行留空。宁可这一句没有译文，也绝不让它显示成别句的译文。
+///
+/// 「空」要分两种：模型给了这个行号、值是空串，是它按提示词说「这行不用译」；没给这个行号是漏了。
+/// 前者采信之后就不再算缺，见 <see cref="TrustBlanks"/>。
 /// </summary>
 public sealed class TranslationPipeline
 {
@@ -92,36 +95,70 @@ public sealed class TranslationPipeline
             pending.Add(i);
         }
 
-        if (pending.Count == 0) return new TranslationResult(docFingerprint, output, _translator.Name, [], usage);
+        // 补译点了名、本地却判定不用译的行：结论就是「不该有译文」。不说出来的话，
+        // 老缓存里那几行（判定规则改之前记下的缺失）永远清不掉，每次播放都空跑一趟补译。
+        var resolved = new HashSet<int>();
+        if (wanted is not null)
+        {
+            foreach (var index in wanted)
+            {
+                if (index >= 0 && index < lines.Count && dispositions[index] != LineDisposition.Translate) resolved.Add(index);
+            }
+        }
+
+        if (pending.Count == 0)
+        {
+            return new TranslationResult(docFingerprint, output, _translator.Name, [], usage, resolved);
+        }
 
         var batches = SplitIntoBatches(pending, dispositions);
         var missing = new List<int>();
+        var blankOnce = new HashSet<int>();
+        var blankTwice = new HashSet<int>();
 
         foreach (var batch in batches)
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            var (translated, batchUsage) = await TranslateBatchAsync(lines, batch, track, cancellationToken)
+            var (translated, blank, batchUsage) = await TranslateBatchAsync(lines, batch, track, cancellationToken)
                 .ConfigureAwait(false);
             usage += batchUsage;
 
             foreach (var index in batch)
             {
-                if (translated.TryGetValue(index, out var text) && text.Length > 0) output[index] = text;
-                else missing.Add(index);
+                if (translated.TryGetValue(index, out var text))
+                {
+                    output[index] = text;
+                    continue;
+                }
+
+                if (blank.Contains(index))
+                {
+                    // 模型说不用译、这一行看着也确实是拟声词：两边都认，不必再问一遍。
+                    if (LanguageDetect.LooksLikeVocables(lines[index]))
+                    {
+                        resolved.Add(index);
+                        continue;
+                    }
+
+                    blankOnce.Add(index);
+                }
+
+                missing.Add(index);
             }
 
             // 中途产物一律带上"还没译到的行"，这样即使它被谁顺手缓存了，
             // 也会被认定为不完整而不是被当成最终结果固化下来。
             PartialResultReady?.Invoke(new TranslationResult(
                 docFingerprint, (string[])output.Clone(), _translator.Name,
-                CollectMissing(pending, output), usage));
+                CollectMissing(pending, output, resolved), usage));
 
             // 后端坏了：剩下的批次发过去也是同样的结局，每批还要白等一次超时。
             if (BackendFailure is not null) break;
         }
 
         // 漏掉的行单独再试一次。模型漏行通常是批次太长导致的，单独重试往往就成功了。
+        // 留空的行也一起再问一次：可能只是偷懒，不能凭一次就当它是结论。
         // 后端坏了的那种「漏」不重试，理由同上。
         if (missing.Count > 0 && BackendFailure is null)
         {
@@ -130,39 +167,81 @@ public sealed class TranslationPipeline
                 cancellationToken.ThrowIfCancellationRequested();
                 if (BackendFailure is not null) break;
 
-                var (translated, batchUsage) = await TranslateBatchAsync(lines, retryBatch, track, cancellationToken)
+                var (translated, blank, batchUsage) = await TranslateBatchAsync(lines, retryBatch, track, cancellationToken)
                     .ConfigureAwait(false);
                 usage += batchUsage;
 
                 foreach (var index in retryBatch)
                 {
-                    if (translated.TryGetValue(index, out var text) && text.Length > 0) output[index] = text;
+                    if (translated.TryGetValue(index, out var text)) output[index] = text;
+                    else if (blank.Contains(index) && blankOnce.Contains(index)) blankTwice.Add(index);
                     // 仍然失败 —— 保持空字符串，该行不显示译文，并计入 MissingIndices 等待下次补译。
                 }
             }
         }
 
+        resolved.UnionWith(TrustBlanks(blankTwice, dispositions));
+
         return new TranslationResult(
-            docFingerprint, output, _translator.Name, CollectMissing(pending, output), usage);
+            docFingerprint, output, _translator.Name, CollectMissing(pending, output, resolved), usage, resolved);
     }
 
     /// <summary>
-    /// 从"该译的行"里挑出译文仍为空的那些。
+    /// 两次都明确留空的行里，哪些可以当成结论「这行不用译」，以后不再补译。
+    ///
+    /// 不能全信：模型偷懒时会把一整段真歌词都填成空串，两遍都一样。所以按段看 ——
+    /// 某一段里留空的行超过一半，这一段一行都不信，照旧算缺。
+    ///
+    /// 段按**整首歌**分，不按这一趟发出去的批分：补译时一批里只有上次缺的那几行，全部留空是常态，
+    /// 按批算比例就永远收敛不了。也不能整首只算一个比例：两百行的歌里有一批八十行全是空串，才占四成。
+    /// 分母连「已经是中文」的行一起数：中文歌里只有两句外文拟声词时，那两句全留空并不奇怪。
+    /// </summary>
+    private static IEnumerable<int> TrustBlanks(HashSet<int> blankTwice, LineDisposition[] dispositions)
+    {
+        if (blankTwice.Count == 0) yield break;
+
+        var translatable = new List<int>();
+        for (var i = 0; i < dispositions.Length; i++)
+        {
+            if (dispositions[i] == LineDisposition.Translate) translatable.Add(i);
+        }
+
+        var segments = SplitIntoBatches(translatable, dispositions);
+        var from = 0;
+        for (var s = 0; s < segments.Count; s++)
+        {
+            var to = s == segments.Count - 1 ? dispositions.Length : segments[s][^1] + 1;
+            var content = 0;
+            for (var i = from; i < to; i++)
+            {
+                if (dispositions[i] != LineDisposition.NoContent) content++;
+            }
+
+            var blanks = segments[s].FindAll(blankTwice.Contains);
+            from = to;
+            if (blanks.Count * 2 > content) continue;
+            foreach (var index in blanks) yield return index;
+        }
+    }
+
+    /// <summary>
+    /// 从"该译的行"里挑出译文仍为空、又没有「不用译」这个结论的那些。
     /// 直接按最终 output 重算而不是维护一个增量列表，是因为重试会把行从缺失变回成功，
     /// 增量维护漏删一次就会把好行标成缺失、下次白白重译。
     /// </summary>
-    private static List<int> CollectMissing(IReadOnlyList<int> pending, string[] output)
+    private static List<int> CollectMissing(IReadOnlyList<int> pending, string[] output, HashSet<int> resolved)
     {
         var missing = new List<int>();
         foreach (var index in pending)
         {
-            if (output[index].Length == 0) missing.Add(index);
+            if (output[index].Length == 0 && !resolved.Contains(index)) missing.Add(index);
         }
 
         return missing;
     }
 
-    private async Task<TranslationBatchResult> TranslateBatchAsync(
+    /// <summary>一批的结果：译出来的行、模型明确留空的行、用量。两边都不在的行就是漏了。</summary>
+    private async Task<(Dictionary<int, string> Lines, HashSet<int> Blank, TokenUsage Usage)> TranslateBatchAsync(
         IReadOnlyList<string> lines,
         IReadOnlyList<int> batch,
         TrackInfo track,
@@ -181,7 +260,7 @@ public sealed class TranslationPipeline
         try
         {
             var raw = await _translator.TranslateAsync(request, cancellationToken).ConfigureAwait(false);
-            return new TranslationBatchResult(Validate(raw.Lines, payload), raw.Usage);
+            return (Validate(raw.Lines, payload), ExplicitBlanks(raw.Lines, payload), raw.Usage);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -199,9 +278,17 @@ public sealed class TranslationPipeline
             // 这些行会留在 MissingIndices 里，下次播放会补译。消息里只有异常类型、状态码、我们自己写的说明，没有歌词。
             BackendFailure ??= ex;
             Log.Write($"[翻译] 后端失败（这一批 {batch.Count} 行）：{ex.GetType().Name} {ex.Message}");
-            return TranslationBatchResult.Empty;
+            return ([], [], TokenUsage.None);
         }
     }
+
+    /// <summary>
+    /// 请求过、模型也给了，但值是空白的行号。<see cref="Validate"/> 把它们和没给的行一起丢掉，
+    /// 分不出「说了不用译」与「漏了」，所以在这里单独取一遍。
+    /// </summary>
+    private static HashSet<int> ExplicitBlanks(
+        IReadOnlyDictionary<int, string> raw, IReadOnlyDictionary<int, string> requested) =>
+        [.. raw.Where(p => requested.ContainsKey(p.Key) && string.IsNullOrWhiteSpace(p.Value)).Select(p => p.Key)];
 
     /// <summary>
     /// 校验模型返回。只接受请求过的行号，且译文必须非空白；

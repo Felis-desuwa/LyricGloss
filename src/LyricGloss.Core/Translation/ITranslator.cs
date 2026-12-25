@@ -34,11 +34,7 @@ public readonly record struct TokenUsage(long PromptTokens, long CompletionToken
 /// </summary>
 public sealed record TranslationBatchResult(
     IReadOnlyDictionary<int, string> Lines,
-    TokenUsage Usage)
-{
-    public static readonly TranslationBatchResult Empty =
-        new(new Dictionary<int, string>(), TokenUsage.None);
-}
+    TokenUsage Usage);
 
 /// <summary>
 /// 翻译后端。实现者只负责"把这批行译出来"，
@@ -60,7 +56,8 @@ public interface ITranslator : IDisposable
 
     /// <summary>
     /// 翻译一批行。返回的字典键应与请求一致；
-    /// 缺键、多键、乱序都由上层校验处理，实现者不必自行补齐。
+    /// 缺键、多键、乱序都由上层校验处理，实现者不必自行补齐 —— **也不许补成空串**：
+    /// 空串的意思是「模型说这行不用译」，会被当成结论，漏掉的行就再也没人补了。
     /// 用量取不到时填 <see cref="TokenUsage.None"/> —— 宁可显示 0 也不要估算。
     /// </summary>
     Task<TranslationBatchResult> TranslateAsync(
@@ -74,7 +71,7 @@ public sealed class TranslationResult
         new(string.Empty, Array.Empty<string>(), string.Empty);
 
     /// <summary>
-    /// 后两个参数放在最后并给默认值，是为了不破坏既有的三参数调用点
+    /// 后几个参数放在最后并给默认值，是为了不破坏既有的三参数调用点
     /// （测试与旧缓存读取路径都在用）。
     /// </summary>
     public TranslationResult(
@@ -82,13 +79,15 @@ public sealed class TranslationResult
         string[] lines,
         string engine,
         IReadOnlyList<int>? missingIndices = null,
-        TokenUsage usage = default)
+        TokenUsage usage = default,
+        IReadOnlyCollection<int>? resolvedBlanks = null)
     {
         DocFingerprint = docFingerprint;
         Lines = lines;
         Engine = engine;
         MissingIndices = missingIndices ?? [];
         Usage = usage;
+        ResolvedBlanks = resolvedBlanks ?? [];
     }
 
     /// <summary>来源快照的文档指纹。</summary>
@@ -109,6 +108,14 @@ public sealed class TranslationResult
     /// 免得残缺译文被当成完整结果永久写进缓存、之后每次播放都直接命中、永远不会重译。
     /// </summary>
     public IReadOnlyList<int> MissingIndices { get; }
+
+    /// <summary>
+    /// 这一趟问过、结论是「本来就不该有译文」的行：模型明确留空并且采信了的，补译时点了名而本地判定不用译的。
+    ///
+    /// 只有补译要用它（见 <see cref="Merge"/>），所以只在内存里、不落库：落库的 <see cref="MissingIndices"/>
+    /// 里没有这些行，就已经说明了结论。
+    /// </summary>
+    public IReadOnlyCollection<int> ResolvedBlanks { get; }
 
     /// <summary>这份译文是否完整。只有完整的结果才适合无条件长期缓存。</summary>
     public bool IsComplete => MissingIndices.Count == 0;
@@ -135,7 +142,7 @@ public sealed class TranslationResult
     /// 行内容来自一列、缺失清单来自另一列，分两步组装比堆构造函数重载清楚。
     /// </summary>
     public TranslationResult WithMissing(IReadOnlyList<int> missingIndices) =>
-        new(DocFingerprint, [.. Lines], Engine, missingIndices, Usage);
+        new(DocFingerprint, [.. Lines], Engine, missingIndices, Usage, ResolvedBlanks);
 
     /// <summary>
     /// 把补译结果并回旧译文。
@@ -167,16 +174,21 @@ public sealed class TranslationResult
                 : baseResult.Lines[i];
         }
 
-        // 补上了就从缺失清单里去掉；补译时没碰过的缺失行仍然算缺失，留给下一次。
+        // 补上了、或者这一趟得出「不用译」的结论，就从缺失清单里去掉；补译时没碰过的缺失行仍然算缺失，留给下一次。
+        // 后一种漏掉的话，夹着语气词的歌每次播放都会再补译一遍。
         var missing = new List<int>();
         foreach (var index in baseResult.MissingIndices)
         {
-            if (index >= 0 && index < merged.Length && merged[index].Length == 0) missing.Add(index);
+            if (index >= 0 && index < merged.Length && merged[index].Length == 0
+                && !patch.ResolvedBlanks.Contains(index))
+            {
+                missing.Add(index);
+            }
         }
 
         return new TranslationResult(
             baseResult.DocFingerprint, merged, patch.Engine, missing,
-            baseResult.Usage + patch.Usage);
+            baseResult.Usage + patch.Usage, patch.ResolvedBlanks);
     }
 
     /// <summary>

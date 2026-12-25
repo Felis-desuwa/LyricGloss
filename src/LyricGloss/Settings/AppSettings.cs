@@ -108,7 +108,7 @@ public enum BarSpectrumStyle
 /// 用户配置。存于 %LOCALAPPDATA%\LyricGloss\settings.json。
 /// API Key 单独用 DPAPI 加密，不以明文落盘。
 /// </summary>
-public sealed class AppSettings
+public sealed partial class AppSettings
 {
     public static string Directory => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LyricGloss");
@@ -249,6 +249,13 @@ public sealed class AppSettings
 
     [JsonPropertyName("barTop")]
     public double? BarTop { get; set; }
+
+    /// <summary>
+    /// 存位置时歌词条所在屏幕的缩放。几块屏幕缩放不同时，同一个坐标可能在两块上都说得通，靠它认出是哪一块。
+    /// 旧配置里没有，按不知道算。
+    /// </summary>
+    [JsonPropertyName("barScale")]
+    public double? BarScale { get; set; }
 
     [JsonPropertyName("barWidth")]
     public double BarWidth { get; set; } = 460;
@@ -634,41 +641,7 @@ public sealed class AppSettings
         AllowTrailingCommas = true,
     };
 
-    public static AppSettings Load() => Load(FilePath);
-
-    /// <summary>从指定文件读。测试用它模拟「重启之后」：读回来的那份之后也存回同一个文件。</summary>
-    internal static AppSettings Load(string path)
-    {
-        var store = path == FilePath ? null : path;
-        try
-        {
-            if (!File.Exists(path)) return new AppSettings { StorePath = store };
-
-            var loaded = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(path), JsonOptions)
-                         ?? new AppSettings();
-            loaded.Normalize();
-            loaded.StorePath = store;
-            return loaded;
-        }
-        catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException)
-        {
-            return new AppSettings { StorePath = store };
-        }
-    }
-
-    public void Save()
-    {
-        try
-        {
-            var path = StorePath ?? FilePath;
-            System.IO.Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            File.WriteAllText(path, JsonSerializer.Serialize(this, JsonOptions));
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            // 配置写不进去不该让程序崩溃，下次再存。
-        }
-    }
+    // 读与写在 AppSettings.Store.cs。
 
     /// <summary>
     /// 把越界的值夹回合法区间。
@@ -711,6 +684,8 @@ public sealed class AppSettings
             BarLeft = null;
             BarTop = null;
         }
+
+        if (BarScale is { } scale && (!double.IsFinite(scale) || scale <= 0)) BarScale = null;
 
         PriceInputPerMillion = Clamp(PriceInputPerMillion, 0, 10_000, 2);
         PriceOutputPerMillion = Clamp(PriceOutputPerMillion, 0, 10_000, 8);

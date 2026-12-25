@@ -279,7 +279,7 @@ public class ArchiveTests : IDisposable
     {
         // TouchArchive 是 UPDATE，档案没了就匹配 0 行、静默地什么也不做 —— 不报错。
         //
-        // 记这一条是因为控制器那边有一张**进程级**去重表（_archived：指纹 → 归档时长），
+        // 记这一条是因为控制器那边有一张**进程级**去重表（_archived：(曲目, 指纹) → 归档时长），
         // 归档过的指纹之后每一拍只走 TouchArchive。清空档案时不把它一起清掉，
         // 本会话内再听同一首就永远停在这个"UPDATE 0 行"上：用户听完整整一首歌
         // 回设置页仍然是"已存档 0 首"，必须重启程序才恢复。
@@ -287,7 +287,7 @@ public class ArchiveTests : IDisposable
         Store("FP-A");
         _cache.ClearArchives();
 
-        _cache.TouchArchive("FP-A");
+        _cache.TouchArchive(TrackIdentity.KeyFor("Song", "Artist"), "FP-A");
 
         Assert.Equal(0, _cache.CountArchives());
         Assert.Empty(_cache.FindArchives("Song", "Artist"));
@@ -316,7 +316,7 @@ public class ArchiveTests : IDisposable
         Store("FP-MAIN", lineCount: 4);
         Store("FP-MINI", lineCount: 3, offsets: [0, 10_000, 20_000]);
 
-        _cache.TouchArchive("FP-MINI");
+        _cache.TouchArchive(TrackIdentity.KeyFor("Song", "Artist"), "FP-MINI");
 
         var source = NewSource();
         Assert.True(source.Load(Track(), TimeSpan.FromMilliseconds(200_000)));

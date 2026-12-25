@@ -1,4 +1,5 @@
 using System.Runtime.ExceptionServices;
+using System.Windows.Threading;
 
 namespace LyricGloss.Tests;
 
@@ -65,6 +66,19 @@ internal static class StaThread
                 catch (Exception ex)
                 {
                     captured = ex;
+                }
+
+                // 线程结束之前把 Dispatcher 正常关掉：WPF 在那一刻才让输入法离开这条线程。不关的话第三方输入法
+                // 塞进来的窗口一个都不还，后来的线程还越塞越多 —— 实测 2026-12-24 一遍攒到一千多个，
+                // 几遍同时跑时有一遍报「窗口句柄用完了」（1158），之后所有建窗口的测试全红。
+                // 程序本身只有一条界面线程，没有这个问题：反复开关设置窗 60 次句柄数不变。
+                try
+                {
+                    Dispatcher.FromThread(Thread.CurrentThread)?.InvokeShutdown();
+                }
+                catch (Exception ex)
+                {
+                    captured ??= ex;
                 }
             })
             {

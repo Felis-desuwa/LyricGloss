@@ -46,6 +46,9 @@ public sealed class TimelineLearner
     /// </summary>
     private bool _seeded;
 
+    /// <summary>最近一次记下起始时刻的那一行（-1 = 没有）。只用来在「走早了又退回去」时把它抹掉。</summary>
+    private int _lastRecorded = -1;
+
     /// <summary>已记录起始时刻的行数。</summary>
     private int _observedCount;
 
@@ -120,6 +123,7 @@ public sealed class TimelineLearner
 
             DocFingerprint = docFingerprint;
             _lastIndex = -1;
+            _lastRecorded = -1;
             _seeded = false;
             _observedCount = 0;
             Session = NewSession();
@@ -166,6 +170,7 @@ public sealed class TimelineLearner
         lock (_gate)
         {
             if (_offsets.Length > 0) Array.Fill(_offsets, -1L);
+            _lastRecorded = -1;
             _observedCount = 0;
             _seeded = false;
             _lastIndex = -1;
@@ -212,6 +217,16 @@ public sealed class TimelineLearner
             // 中间那些拍距离该行真正的起点越来越远，一律不能用。
             if (!moved || index < 0) return;
 
+            // 刚记下下一行、马上又退回上一行：那一下是认早了（见 HighlightContinuity.StepBackMs），记的时刻不算。
+            // 留着的话，等它真的开唱时「已经有值就不覆盖」，关着歌词页时整段间奏都会提前显示它。
+            if (_lastRecorded == index + 1
+                && position.TotalMilliseconds - _offsets[_lastRecorded] is >= 0 and <= Interop.HighlightContinuity.StepBackMs + 500)
+            {
+                _offsets[_lastRecorded] = -1;
+                _observedCount--;
+                _lastRecorded = -1;
+            }
+
             // 已经有值就不覆盖：重播整首、或跳走再跳回来时会再次观测到同一行，
             // 那些时刻要么等价、要么更差（跳回来的那一下未必落在行首），保留最早那次最稳。
             if (_offsets[index] >= 0) return;
@@ -229,6 +244,7 @@ public sealed class TimelineLearner
             if (ms < 0) ms = 0;
 
             _offsets[index] = ms;
+            _lastRecorded = index;
             _observedCount++;
         }
     }

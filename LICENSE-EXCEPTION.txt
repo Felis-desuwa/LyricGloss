@@ -1,0 +1,32 @@
+LyricGloss
+Copyright (C) 2026 Felis-desuwa
+
+LyricGloss is free software under the GNU General Public License version 3
+(see the file LICENSE), with the following additional permission.
+
+Additional permission under GNU GPL version 3 section 7
+
+If you modify this Program, or any covered work, by linking or combining it
+with the Microsoft components listed below (or modified versions of those
+components), containing parts covered by the terms of the licenses named
+below, the licensors of this Program grant you additional permission to
+convey the resulting work.
+
+Components, and the licenses that cover them:
+
+  - the .NET runtime, including the runtime embedded in executables that are
+    published as a single file: Microsoft .NET Library License
+  - Microsoft.DiaSymReader.Native, PresentationNative_cor3.dll,
+    vcruntime140_cor3.dll and wpfgfx_cor3.dll: Microsoft .NET Library License
+  - D3DCompiler_47_cor3.dll: Windows SDK License
+  - the Windows SDK projection for .NET (Microsoft.Windows.SDK.NET.dll and
+    WinRT.Runtime.dll): Windows SDK License
+
+These components are not part of LyricGloss and are not licensed under the
+GNU General Public License. They stay under their own terms, which
+THIRD-PARTY-NOTICES.txt links to; anyone who redistributes them has to follow
+those terms.
+
+As section 7 of the license says, you may remove this additional permission
+from your own copy when you convey it. It covers only code whose copyright is
+held by Felis-desuwa.

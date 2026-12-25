@@ -56,6 +56,9 @@ public sealed class LoopbackHub : IDisposable
     private volatile SpectrumMonitor? _spectrum;
     private volatile LoopbackTap? _structure;
     private volatile KickFeed? _kicks;
+    private readonly LoopbackRoute _spectrumRoute = new("[频谱]", "频谱");
+    private readonly LoopbackRoute _structureRoute = new("[副歌]", "和声轮廓");
+    private readonly LoopbackRoute _kicksRoute = new("[歌词条]", "认底鼓");
     private long _seenDiscontinuities;
     private bool _disposed;
 
@@ -80,21 +83,33 @@ public sealed class LoopbackHub : IDisposable
     public SpectrumMonitor? Spectrum
     {
         get => _spectrum;
-        set => _spectrum = value;
+        set
+        {
+            _spectrumRoute.Attach(value);
+            _spectrum = value;
+        }
     }
 
     /// <summary>和声轮廓那一路。null = 这一路不要样本。</summary>
     public LoopbackTap? Structure
     {
         get => _structure;
-        set => _structure = value;
+        set
+        {
+            _structureRoute.Attach(value);
+            _structure = value;
+        }
     }
 
     /// <summary>认底鼓那一路。null = 这一路不要样本。</summary>
     public KickFeed? Kicks
     {
         get => _kicks;
-        set => _kicks = value;
+        set
+        {
+            _kicksRoute.Attach(value);
+            _kicks = value;
+        }
     }
 
     /// <summary>
@@ -132,35 +147,47 @@ public sealed class LoopbackHub : IDisposable
         var broken = seen != _seenDiscontinuities;
         _seenDiscontinuities = seen;
 
+        // 三路各包各的：哪一路出错都不许连累捕获线程（它一退出，另外两路跟着断，那一遍和声轮廓也白录了），
+        // 也不许连累另外两路。一直出错的那一路由 LoopbackRoute 停掉。
+
         // 认底鼓排最前：它要的是快（封面要踩在鼓点上），频谱那一路在高采样率下一批要做好几次长 FFT。
-        var kicks = _kicks;
-        if (kicks is not null)
+        if (_kicks is { } kicks && _kicksRoute.Open)
         {
-            // 附加功能，出错不许连累捕获线程（理由同下面的和声轮廓）。
             try
             {
                 kicks.OnSamples(mono, sampleRate, broken);
+                _kicksRoute.Fine();
             }
-            catch (Exception ex)
+            catch (Exception ex) when (!UnhandledErrorPolicy.IsFatal(ex))
             {
-                Log.WriteDeduped("[歌词条]", $"认底鼓 处理样本失败：{ex.GetType().Name}");
+                _kicksRoute.Failed(ex);
             }
         }
 
-        _spectrum?.OnSamples(mono, sampleRate);
-
-        var structure = _structure;
-        if (structure is null) return;
-
-        // 和声轮廓是附加功能：它出错不许连累捕获线程（LoopbackCapture 的过滤器接得住 ArgumentException 一族，
-        // 接住之后线程退出 —— 频谱跟着断一下，那一遍也白录了）。
-        try
+        if (_spectrum is { } spectrum && _spectrumRoute.Open)
         {
-            structure(mono, sampleRate, broken);
+            try
+            {
+                spectrum.OnSamples(mono, sampleRate);
+                _spectrumRoute.Fine();
+            }
+            catch (Exception ex) when (!UnhandledErrorPolicy.IsFatal(ex))
+            {
+                _spectrumRoute.Failed(ex);
+            }
         }
-        catch (Exception ex)
+
+        if (_structure is { } structure && _structureRoute.Open)
         {
-            Log.WriteDeduped("[副歌]", $"和声轮廓 处理样本失败：{ex.GetType().Name}");
+            try
+            {
+                structure(mono, sampleRate, broken);
+                _structureRoute.Fine();
+            }
+            catch (Exception ex) when (!UnhandledErrorPolicy.IsFatal(ex))
+            {
+                _structureRoute.Failed(ex);
+            }
         }
     }
 

@@ -71,6 +71,9 @@ public partial class SettingsWindow : Window
 
     private bool _loading = true;
 
+    /// <summary>窗口外面（托盘、快捷键、歌词条上的按钮）也会改的那几项，见 <see cref="SharedSetting"/>。</summary>
+    private readonly SharedSetting[] _shared;
+
     /// <summary>
     /// 正处于「等你按键」状态的那个录制框，没有就是 null。
     ///
@@ -158,7 +161,11 @@ public partial class SettingsWindow : Window
         ];
 
         LoadFromSettings();
+        _shared = CreateSharedSettings();
         _loading = false;
+
+        // 外面改了没通知过来的，窗口回到前面时补上。
+        Activated += (_, _) => SyncFromSettings();
 
         // 导航
         foreach (var nav in NavItems())
@@ -266,7 +273,7 @@ public partial class SettingsWindow : Window
         Loaded += (_, _) =>
         {
             _discordStatusTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
-            _discordStatusTimer.Tick += (_, _) => UpdateDiscordStatus();
+            _discordStatusTimer.Tick += ErrorNet.Steady(UpdateDiscordStatus);
             _discordStatusTimer.Start();
         };
         Closed += (_, _) => _discordStatusTimer?.Stop();
@@ -400,9 +407,14 @@ public partial class SettingsWindow : Window
     /// 把界面上的值写回配置对象。**只动内存**，不碰注册表也不落盘 ——
     /// 所以它可以在每一次改动时都调一遍，这正是"改动即时生效"的实现方式：
     /// 控制器持有的是同一个 AppSettings 实例，渲染层每帧读它。
+    ///
+    /// 它写的是整页，所以窗口外面也会改的项不许直接在这里写，要进 <see cref="CreateSharedSettings"/> 那张表。
     /// </summary>
     private void ApplyToSettings()
     {
+        SyncFromSettings();
+        foreach (var item in _shared) item.Push();
+
         ApplyEnginePage();
 
         _settings.TargetLanguage = LangTraditional.IsChecked == true ? "繁體中文" : "简体中文";
@@ -421,7 +433,6 @@ public partial class SettingsWindow : Window
         _settings.OverflowLimit = OverflowStep.Value;
         _settings.MaxLines = (int)MaxLinesStep.Value;
 
-        _settings.Enabled = EnabledCheck.IsChecked == true;
         _settings.UseMouseHook = MouseHookCheck.IsChecked == true;
         _settings.StartWithWindows = AutoStartCheck.IsChecked == true;
         _settings.PrewarmFromLrcLib = PrewarmCheck.IsChecked == true;
@@ -446,6 +457,82 @@ public partial class SettingsWindow : Window
         // 日志开关即时生效：等到关窗才应用的话，用户刚关掉日志、
         // 却看着日志文件继续在长，会以为开关是坏的。
         Log.SetEnabled(_settings.LogEnabled);
+    }
+
+    /// <summary>
+    /// 一项窗口里外都会改的设置。
+    ///
+    /// 窗口里动任何一项都会把整页写回去、关窗时再写一次。这几项照样写的话，用户开着设置窗、
+    /// 从托盘关掉「显示译文」，再回来动一下别的开关，它就被开窗那一刻的旧值盖了回去。
+    /// 所以记着「窗口与配置上次对上时」的值：配置和它不一样，就是外面改的，控件跟过去；
+    /// 一样，才轮到把控件的值（用户在这个窗口里拨的）写回去。每一项都只有两种取值，
+    /// 两边同时改了也必然改成同一个，不用再分谁先谁后。
+    /// </summary>
+    private sealed class SharedSetting(
+        string name, Func<bool> stored, Action<bool> store, Func<bool> shown, Action<bool> show)
+    {
+        private bool _agreed = stored();
+
+        public string Name { get; } = name;
+
+        /// <summary>外面改过就让控件跟上，返回有没有改过。</summary>
+        public bool Pull()
+        {
+            var outside = stored();
+            if (outside == _agreed) return false;
+
+            show(outside);
+            _agreed = outside;
+            return true;
+        }
+
+        public void Push()
+        {
+            _agreed = shown();
+            store(_agreed);
+        }
+    }
+
+    /// <summary>
+    /// 窗口外面会改、窗口里也会写的设置项，一项不能漏（<c>SettingsSyncTests</c> 按源码扫着）。
+    /// 别的项各有各的主人：歌词条的位置与宽度、藏没藏起 Apple Music、各种「已提示过」只在外面写，这个窗口从来不写。
+    /// </summary>
+    private SharedSetting[] CreateSharedSettings() =>
+    [
+        new(nameof(AppSettings.Enabled),
+            () => _settings.Enabled, value => _settings.Enabled = value,
+            () => EnabledCheck.IsChecked == true, value => EnabledCheck.IsChecked = value),
+        new(nameof(AppSettings.DisplayMode),
+            () => _settings.DisplayMode == DisplayMode.Bar,
+            value => _settings.DisplayMode = value ? DisplayMode.Bar : DisplayMode.Overlay,
+            () => ModeBar.IsChecked == true, value => (value ? ModeBar : ModeOverlay).IsChecked = true),
+        new(nameof(AppSettings.BarLocked),
+            () => _settings.BarLocked, value => _settings.BarLocked = value,
+            () => BarLockCheck.IsChecked == true, value => BarLockCheck.IsChecked = value),
+    ];
+
+    /// <summary>那张表里都有谁（测试用）。</summary>
+    internal IReadOnlyList<string> SharedSettingNames => [.. _shared.Select(item => item.Name)];
+
+    /// <summary>
+    /// 托盘、快捷键、歌词条上的按钮改了设置之后调它，窗口里的开关当场跟上。只动界面，
+    /// 不写回、也不回调宿主：动作外面已经做完了，再回调一次等于把歌词条重建两遍。
+    /// </summary>
+    public void SyncFromSettings()
+    {
+        var changed = false;
+        var loading = _loading;
+        _loading = true;
+        try
+        {
+            foreach (var item in _shared) changed |= item.Pull();
+        }
+        finally
+        {
+            _loading = loading;
+        }
+
+        if (changed) UpdateModeAwareness();
     }
 
     /// <summary>
@@ -1237,7 +1324,6 @@ public partial class SettingsWindow : Window
 
     private void ApplyBarFields()
     {
-        _settings.DisplayMode = ModeBar.IsChecked == true ? DisplayMode.Bar : DisplayMode.Overlay;
         _settings.BarBackdrop = SelectedBackdrop();
 
         _settings.BarFontSize = BarFontStep.Value;
@@ -1255,7 +1341,6 @@ public partial class SettingsWindow : Window
         _settings.LearnSongStructure = LearnStructureCheck.IsChecked == true;
         _settings.BarOfflineLyrics = BarOfflineCheck.IsChecked == true;
         _settings.SeedTimelineFromLrcLib = BarSeedTimelineCheck.IsChecked == true;
-        _settings.BarLocked = BarLockCheck.IsChecked == true;
         _settings.AppleMusicCustody = BarCustodyCheck.IsChecked == true;
         _settings.BarAutoHideWhenPaused = BarAutoHideCheck.IsChecked == true;
         _settings.BarHoverControls = BarHoverCheck.IsChecked == true;
@@ -1298,6 +1383,9 @@ public partial class SettingsWindow : Window
             CacheCountText.Text = translations == 0 ? "还没有缓存" : $"共 {translations} 首";
             var archiveText = archives == 0 ? "本机还没有档案" : $"已存档 {archives} 首";
             if (structures + features > 0) archiveText += $"；段落结构 {structures} 份、和声轮廓 {features} 首";
+
+            var damaged = DatabaseQuarantine.List(TranslationCache.DefaultPath).Count;
+            if (damaged > 0) archiveText += $"；另有 {damaged} 份坏掉的旧缓存文件";
             ArchiveCountText.Text = archiveText;
             BarArchiveCountText.Text = archiveText;
         }
@@ -1333,8 +1421,11 @@ public partial class SettingsWindow : Window
                 derived = probe.CountStructures() + probe.CountAudioFeatures();
             }
 
-            if (existing == 0 && derived == 0)
+            // 坏过的旧库里也有歌词原文（见 DatabaseQuarantine），不一起删就等于没清干净。
+            var damaged = DatabaseQuarantine.List(TranslationCache.DefaultPath).Count;
+            if (existing == 0 && derived == 0 && damaged == 0)
             {
+                using (var cache = new TranslationCache(TranslationCache.DefaultPath)) cache.EraseLeftovers();
                 SetFootnote("本机本来就没有档案", true);
                 RefreshStorageCounts();
                 return;
@@ -1344,33 +1435,33 @@ public partial class SettingsWindow : Window
             if (!Confirm(
                     (existing > 0
                         ? $"清空 {existing} 首歌的歌词档案？\n\n"
-                        : "本机没有歌词档案，但还有从听过的歌里记下的段落结构与和声轮廓。清空它们？\n\n")
+                        : derived > 0
+                            ? "本机没有歌词档案，但还有从听过的歌里记下的段落结构与和声轮廓。清空它们？\n\n"
+                            : "本机没有歌词档案，但还留着以前坏掉的缓存文件。删掉它们？\n\n")
                     + "只删本机存下的歌词原文（连同从听过的歌里记下的段落结构与和声轮廓），译文缓存不动。清空之后，这些歌在歌词页关闭时不会再有词，"
-                    + "要重新开着歌词页听一遍才会再存。不可撤销。"))
+                    + "要重新开着歌词页听一遍才会再存。" + DamagedNote(damaged) + "不可撤销。"))
             {
                 return;
             }
 
-            int count;
-            if (_clearArchives is not null)
+            // 先走控制器那份缓存实例：ArchiveRevision 跟着 +1，内存里的档案也丢掉。
+            _clearArchives?.Invoke();
+
+            // 再看盘上那份空了没有。控制器手上的不一定是它 —— 启动时库被别的程序占着的话，
+            // 这次运行用的是内存里的一份（OpenedCache），上面那一下只清了内存，歌词原文还在盘上。
+            using (var cache = new TranslationCache(TranslationCache.DefaultPath))
             {
-                // 正常路径：走控制器那份缓存实例，让 ArchiveRevision 跟着 +1。
-                count = _clearArchives();
-            }
-            else
-            {
-                // 没有宿主回调（测试里直接 new 这个窗口）才退回另开实例。
-                // 这条路清得掉库，但清不掉别人内存里的状态 —— 只在没有别人时才成立。
-                using var cache = new TranslationCache(TranslationCache.DefaultPath);
-                count = cache.CountArchives();
-                cache.ClearArchives();
+                if (cache.CountArchives() + cache.CountStructures() + cache.CountAudioFeatures() > 0) cache.ClearArchives();
             }
 
+            var leftovers = DeleteDamaged(damaged, out var allDeleted);
             SetFootnote(
-                count == 0
-                    ? "已清除段落结构与和声轮廓（本机没有原文档案，译文缓存没动）"
-                    : $"已清除 {count} 首歌的原文档案，连同段落结构与和声轮廓（译文缓存没动）",
-                true);
+                (existing > 0
+                    ? $"已清除 {existing} 首歌的原文档案，连同段落结构与和声轮廓（译文缓存没动）"
+                    : derived > 0
+                        ? "已清除段落结构与和声轮廓（本机没有原文档案，译文缓存没动）"
+                        : "本机没有原文档案（译文缓存没动）") + leftovers,
+                allDeleted);
 
             RefreshStorageCounts();
         }
@@ -1403,8 +1494,10 @@ public partial class SettingsWindow : Window
                 derived = probe.CountStructures() + probe.CountAudioFeatures();
             }
 
-            if (translations == 0 && archives == 0 && derived == 0)
+            var damaged = DatabaseQuarantine.List(TranslationCache.DefaultPath).Count;
+            if (translations == 0 && archives == 0 && derived == 0 && damaged == 0)
             {
+                using (var cache = new TranslationCache(TranslationCache.DefaultPath)) cache.EraseLeftovers();
                 SetFootnote("本机本来就没有译文缓存", true);
                 RefreshStorageCounts();
                 return;
@@ -1415,6 +1508,7 @@ public partial class SettingsWindow : Window
                         ? $"清除 {translations} 首歌的译文缓存？\n\n"
                         : "本机没有译文缓存，但同一个库里还存着别的东西。一起清除？\n\n")
                     + $"已学到的时间轴、{archives} 首歌的歌词档案，以及段落结构与和声轮廓会一起删掉（它们存在同一个库里）。"
+                    + DamagedNote(damaged)
                     + "之后播放会重新翻译。不可撤销。"))
             {
                 return;
@@ -1439,7 +1533,10 @@ public partial class SettingsWindow : Window
             if (translations > 0) cleared.Add($"{translations} 首译文缓存");
             if (archives > 0) cleared.Add($"{archives} 首歌词档案");
             if (derived > 0) cleared.Add("段落结构与和声轮廓");
-            SetFootnote($"已清除 {string.Join("、", cleared)}，连同学到的时间轴", true);
+            var leftovers = DeleteDamaged(damaged, out var allDeleted);
+            SetFootnote(
+                (cleared.Count > 0 ? $"已清除 {string.Join("、", cleared)}，连同学到的时间轴" : "本机没有译文缓存") + leftovers,
+                allDeleted);
             RefreshUsage();
             RefreshStorageCounts();
             RefreshStatusCardAsync();
@@ -1447,6 +1544,31 @@ public partial class SettingsWindow : Window
         catch (Exception ex)
         {
             SetFootnote($"清除失败：{ex.Message}", false);
+        }
+    }
+
+    private static string DamagedNote(int damaged) => damaged > 0
+        ? $"以前坏掉后留下来的 {damaged} 份旧缓存文件里也有歌词和译文，会一起删掉。"
+        : string.Empty;
+
+    /// <summary>
+    /// 删掉以前坏掉后留存的旧库（用户已经在确认框里同意）。返回接在结果后面的那半句；没有这种文件时是空串。
+    /// 删不掉要单独说：库本身已经清了，整件事报成「清除失败」就说反了；一个字不提又等于骗用户已经删干净。
+    /// </summary>
+    private static string DeleteDamaged(int damaged, out bool allDeleted)
+    {
+        allDeleted = true;
+        if (damaged == 0) return string.Empty;
+
+        try
+        {
+            return $"；删掉了 {DatabaseQuarantine.Delete(TranslationCache.DefaultPath)} 份坏掉的旧缓存文件";
+        }
+        catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException)
+        {
+            allDeleted = false;
+            Log.Write($"设置页删坏掉的旧缓存文件失败：{ex.GetType().Name}");
+            return "；坏掉的旧缓存文件正被别的程序占着，没删掉，过一会儿再点一次";
         }
     }
 
@@ -1628,7 +1750,22 @@ public partial class SettingsWindow : Window
         // 填完又撑高一行，开窗瞬间会看到一次跳动。
         UpdateStatusDetail();
 
-        var (connected, cached) = await Task.Run(() =>
+        var (connected, cached) = await ProbeStatus();
+
+        StatusDot.Fill = Brush(connected ? "Green" : "Amber");
+        StatusHeadline.Text = connected ? "已连接 Apple Music" : "未检测到 Apple Music";
+        _cachedCount = cached;
+        UpdateStatusDetail();
+    }
+
+    /// <summary>
+    /// 状态卡要的两样：Apple Music 在不在、缓存了几首（读不到是 -1）。
+    /// 测试里换掉：真的那份会去碰用户正开着的 Apple Music，而且结果回到界面线程要靠消息循环，测试里没有。
+    /// </summary>
+    internal static Func<Task<(bool Connected, int Cached)>> ProbeStatus { get; set; } = ProbeAppleMusicAndCacheAsync;
+
+    private static Task<(bool Connected, int Cached)> ProbeAppleMusicAndCacheAsync() =>
+        Task.Run(() =>
         {
             var found = false;
             var count = -1;
@@ -1656,12 +1793,6 @@ public partial class SettingsWindow : Window
 
             return (found, count);
         });
-
-        StatusDot.Fill = Brush(connected ? "Green" : "Amber");
-        StatusHeadline.Text = connected ? "已连接 Apple Music" : "未检测到 Apple Music";
-        _cachedCount = cached;
-        UpdateStatusDetail();
-    }
 
     /// <summary>状态卡第二行：「引擎 · 模型」+（读到了的话）「缓存 N 首」。空的时候整行收起，不留空白。</summary>
     private void UpdateStatusDetail()

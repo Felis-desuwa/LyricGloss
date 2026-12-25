@@ -110,6 +110,83 @@ public class HighlightContinuityTests
     }
 
     /// <summary>
+    /// 一上来就错到右下角按钮压着的那一行上（2026-12-24 日志，51 行的歌，只有毫秒与行号；去重吞掉的拍按 240ms 补上）：
+    /// 真的在唱 2、3、4……，按钮压着的「真的那句 + 8」每一拍也够格。原来「下一行也够格」让它一路 11、12……18 错了 25 秒，
+    /// 歌词条上就是一直显示后面第八句。最深的一直是真的那一句，站满 1.5 秒就得换过来，之后不再错回去。
+    /// </summary>
+    [Fact]
+    public void 日志回放_参照错到按钮压着的那一行_一秒半就换回来()
+    {
+        (long Ms, int Best)[] seen =
+        [
+            (19_677, 8), (21_569, 9), (21_822, 10), (22_115, 2), (24_294, 3), (25_973, 4), (30_044, 5), (32_086, 6),
+            (34_221, 7), (37_814, 8), (41_016, 9), (42_983, 10), (45_367, 11), (47_675, 12), (51_370, 13), (51_619, 13),
+        ];
+        var ticks = seen.Zip(seen.Skip(1))
+            .SelectMany(p => Enumerable.Range(0, (int)((p.Second.Ms - p.First.Ms + 239) / 240)).Select(i => (p.First.Ms + (i * 240), p.First.Best)))
+            .ToArray();
+        var truth = ticks.ToDictionary(t => t.Item1, t => t.Best);
+
+        var output = Run(new HighlightContinuity(), ticks, (ms, i) => ms >= 22_115 && i == truth[ms] + 8);
+
+        var firstTruth = Array.FindIndex(ticks, t => t.Item1 >= 22_115);
+        Assert.Equal(10, output[firstTruth]); // 对照：参照确实错在按钮压着的那一行上
+        for (var i = firstTruth; i < ticks.Length; i++)
+        {
+            if (ticks[i].Item1 - 22_115 < HighlightContinuity.ConfirmMs + 240) continue;
+            Assert.Equal(ticks[i].Best, output[i]);
+        }
+    }
+
+    /// <summary>
+    /// 长间奏一开始闪了一拍下一句（2026-12-24 15:06:47 的日志，毫秒与行号原样）：21 唱完，一拍判成 22，下一拍又是正在变淡的 21，
+    /// 然后 19 秒什么都没有。不退回去的话歌词条整段间奏挂着还没唱的 22。
+    /// </summary>
+    [Fact]
+    public void 刚走到下一行又回到上一行_退回去()
+    {
+        (long, int)[] ticks = [(0, 21), (240, 21), (480, 22), (716, 21), (960, -1), (1200, -1), (1440, -1), (1680, 22), (1920, 22)];
+        Assert.Equal([21, 21, 22, 21, -1, -1, -1, 22, 22], Run(new HighlightContinuity(), ticks));
+
+        // 换句的渐变里两行都够格：新的那行是真的，不退。
+        var fade = new HighlightContinuity();
+        Run(fade, [(0, 21), (240, 22)]);
+        Assert.Equal(22, fade.Choose(21, i => i is 21 or 22, false, false, 480, out _));
+
+        // 新的那行已经唱了一阵才回来：不是走早了，照旧要站稳才认。
+        var late = new HighlightContinuity();
+        Run(late, Steady(0, 21, 2).Concat(Steady(500, 22, 8)));
+        Assert.Equal(-1, late.Choose(21, i => i == 21, false, false, 2500, out _));
+    }
+
+    /// <summary>上一次那一行、下一行够格而最深的只在别处闪一下（不到 1.5 秒）：照旧不跳。指针在面板里时站多久都不跳。</summary>
+    [Fact]
+    public void 手上那一行还够格时_闪一下不跳_指针在面板里站多久都不跳()
+    {
+        var blip = Steady(0, 7, 4).Concat(Steady(1000, 16, 5)).Concat(Steady(2250, 7, 2)).ToArray();
+        Assert.DoesNotContain(16, Run(new HighlightContinuity(), blip, (_, i) => i == 7));
+
+        var browsing = Steady(0, 7, 4).Concat(Steady(1000, 16, 20)).ToArray();
+        Assert.All(Run(new HighlightContinuity(), browsing, (_, i) => i == 7, pointerInPanel: true), o => Assert.Equal(7, o));
+    }
+
+    /// <summary>下一行一直够格也一样有上限；换过来之后，错的那一带再冒出来一拍也不许把它拉回去（手上那一行够格却不是最深的，错的就是它）。</summary>
+    [Fact]
+    public void 下一行一直够格也只等一秒半_换过来之后不被拉回去()
+    {
+        var continuity = new HighlightContinuity();
+        var ticks = Steady(0, 10, 4).Concat(Steady(1000, 2, 12)).ToArray();
+        var output = Run(continuity, ticks, (_, i) => i >= 10);
+
+        Assert.DoesNotContain(2, output[..^6]);
+        Assert.All(output[^5..], o => Assert.Equal(2, o));
+
+        var wrong = output[..^6].Max();
+        Assert.NotEqual(wrong, continuity.Choose(wrong, i => i == wrong || i == 2, false, false, 4000, out _));
+        Assert.Equal(2, continuity.Accepted);
+    }
+
+    /// <summary>
     /// 逐行歌词的间奏（旧日志 2026-12-05 01:34）：第 28 句唱完之后十几秒一直判成 36（比值 2.00，和真高亮一样），
     /// 第 29 句开唱那一拍判成 37，下一拍才是 29。站得稳的错判挡不住（站满 1.5 秒就认了），但下一句开唱、最深的回到 29 时要**立刻**改回来 ——
     /// 不然按跳转又要等 1.5 秒，错的那句多挂一会儿。

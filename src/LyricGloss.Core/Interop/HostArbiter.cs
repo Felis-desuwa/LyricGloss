@@ -317,6 +317,8 @@ public sealed class HostArbiter : IDisposable
                     Clear();
                     return;
                 }
+
+                PanelPathStore.Shared.OnAppleMusicRestarted();
             }
 
             // 同 LyricHost.RefreshEligibility：卡死时不发 UIA。这一句 FindAll 会去问

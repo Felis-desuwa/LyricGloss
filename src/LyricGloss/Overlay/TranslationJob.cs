@@ -9,7 +9,7 @@ namespace LyricGloss.Overlay;
 /// <c>LyricsOverlayController.StartTranslation</c> 里拆出来，好在测试里不起控制器就钉住「什么算失败、失败了从哪个口子出去」。
 ///
 /// 出口只有三个，控制器各接一个：<c>onPartial</c>（整首翻译时分批回填）、<c>onCompleted</c>（缓存、记用量、采纳）、
-/// <c>onFailed</c>（一行都没译出来，**或者冒出来任何别的异常**）。
+/// <c>onFailed</c>（一行都没译出来 —— 不管是后端报错，还是回了 200 却读不出译文 —— **或者冒出来任何别的异常**）。
 ///
 /// 为什么非得这样：原来控制器里有两条失败的路。后端失败、一行没译出来那一支（2026-10-01 修的）不清
 /// <c>_translatingFingerprint</c>、弹托盘气泡；而兜底的 <c>catch (Exception)</c> 清了指纹、只改托盘悬停文字。
@@ -64,6 +64,15 @@ internal static class TranslationJob
                     return;
                 }
             }
+            else if (IsUnusable(result, produced))
+            {
+                // 服务没报错，但一行译文都没有：格式不对、只回了一句客套话、把真歌词全填成空串。
+                // 原来记「完成，0/53 行」、写进缓存、算翻译了一首，用户只看到没有译文，不知道为什么。
+                Log.Write($"[翻译] 失败：{translator.Name} 有回应，但没有能用的译文；"
+                          + $"0/{source.Length} 行，仍缺 {result.MissingIndices.Count} 行，消耗 {produced.Usage.TotalTokens} token");
+                onFailed("模型有回应，但里面没有能用的译文（它可能不适合做翻译，或者没按要求的格式回答）");
+                return;
+            }
 
             Log.Write($"[翻译] {(patching ? "补译" : "完成")}，{result.TranslatedCount}/{source.Length} 行，"
                       + $"仍缺 {result.MissingIndices.Count} 行，消耗 {produced.Usage.TotalTokens} token");
@@ -83,4 +92,13 @@ internal static class TranslationJob
             onFailed(ex.Message);
         }
     }
+
+    /// <summary>
+    /// 服务没报错，结果却等于什么都没拿到：一行译文都没有，而且多半的行连「不用译」的结论都没有。
+    ///
+    /// 后半句挡的是整首拟声词的歌：模型全部留空、又都采信了，那是正确结果，不能报失败。
+    /// 补译按并好的结果看：底稿里已经有译文的歌，补不出最后几行只是照旧缺着。
+    /// </summary>
+    private static bool IsUnusable(TranslationResult result, TranslationResult produced) =>
+        result.TranslatedCount == 0 && result.MissingIndices.Count > produced.ResolvedBlanks.Count;
 }

@@ -32,6 +32,13 @@ public sealed class LyricHost : IDisposable
     private AutomationElement? _panel;
     private readonly PanelSearchBackoff _panelSearch = new();
 
+    /// <summary>浮在歌词上的按钮从谁的子节点里找（面板的上一层），以及上一次读到的那几块。见 <see cref="LyricOverlays"/>。</summary>
+    private AutomationElement? _overlayParent;
+    private AutomationElement? _overlayPanel;
+
+    /// <summary>上一次读到的、浮在歌词上的按钮（屏幕坐标）。</summary>
+    public IReadOnlyList<Rect> Overlays { get; private set; } = [];
+
     public LyricHost(nint hwnd, AutomationElement window, HostKind kind, string title, LyricSelectors selectors)
     {
         Hwnd = hwnd;
@@ -239,6 +246,7 @@ public sealed class LyricHost : IDisposable
         clock.Restart();
 
         var snapshot = UiaLyricsReader.Capture(_panel!, _selectors);
+        if (snapshot.HasLyrics) ReadOverlays(snapshot.PanelRect);
         LastUiaMs = clock.ElapsedMilliseconds;
         clock.Restart();
         if (!snapshot.HasLyrics)
@@ -253,12 +261,32 @@ public sealed class LyricHost : IDisposable
 
         // 文本与矩形来自 UIA，高亮行来自渲染像素。两者取自同一时刻，仍是一次原子观测。
         var current = _highlight.Detect(
-            Hwnd, snapshot, HighlightDetector.HoveredLine(snapshot), afterJump);
+            Hwnd, snapshot, HighlightDetector.HoveredLine(snapshot), afterJump, Overlays);
         LastPixelMs = clock.ElapsedMilliseconds;
         snapshot = snapshot.WithCurrentIndex(current, _highlight.LastOnset);
 
         Snapshot = snapshot;
         return snapshot;
+    }
+
+    /// <summary>
+    /// 这一刻浮在歌词上的按钮。每拍读一次：它跟着窗口大小挪，有的歌没有它，切歌时会消失再出来。
+    /// 读不到（那一层正在重建）时接着用上一次的 —— 少抠一拍就是一拍错的歌词。
+    /// </summary>
+    private void ReadOverlays(Rect panelRect)
+    {
+        if (!ReferenceEquals(_overlayPanel, _panel))
+        {
+            _overlayPanel = _panel;
+            _overlayParent = null;
+            Overlays = [];
+        }
+
+        _overlayParent ??= _panel is null ? null : LyricOverlays.ParentOf(_panel);
+        if (_overlayParent is null) return;
+
+        if (LyricOverlays.Read(_overlayParent, panelRect) is { } read) Overlays = read;
+        else _overlayParent = null;
     }
 
     /// <summary>宿主失格时清空全部缓存状态，防止陈旧矩形被下一次渲染复用。</summary>

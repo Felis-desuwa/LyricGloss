@@ -27,6 +27,9 @@ public class LrcLibFailureTests
 
     private static readonly TrackInfo Track = new("Song", "Artist", "Album");
 
+    /// <summary>这首有多长。与夹具 <see cref="Synced"/> 里写的一致：时长对不上或者不知道都不采纳，那一半在 LrcSeedDurationTests。</summary>
+    private static readonly TimeSpan Length = TimeSpan.FromSeconds(200);
+
     [Theory]
     [InlineData(429)]
     [InlineData(408)]
@@ -161,7 +164,7 @@ public class LrcLibFailureTests
         };
         using var client = Client(stub, new FakeClock());
 
-        var attempt = await LrcTimelineSeeder.TryAsync(client, Track, TimeSpan.Zero, Snapshot, CancellationToken.None);
+        var attempt = await LrcTimelineSeeder.TryAsync(client, Track, Length, Snapshot, CancellationToken.None);
 
         Assert.Equal(LrcSeedConclusion.Unavailable, attempt.Conclusion);
         Assert.False(attempt.Verdict.Accepted);
@@ -179,7 +182,7 @@ public class LrcLibFailureTests
         };
         using var client = Client(stub, new FakeClock());
 
-        var attempt = await LrcTimelineSeeder.TryAsync(client, Track, TimeSpan.Zero, Snapshot, CancellationToken.None);
+        var attempt = await LrcTimelineSeeder.TryAsync(client, Track, Length, Snapshot, CancellationToken.None);
 
         Assert.Equal(LrcSeedConclusion.NotFound, attempt.Conclusion);
     }
@@ -195,7 +198,7 @@ public class LrcLibFailureTests
         };
         using var client = Client(stub, new FakeClock());
 
-        var attempt = await LrcTimelineSeeder.TryAsync(client, Track, TimeSpan.Zero, Snapshot, CancellationToken.None);
+        var attempt = await LrcTimelineSeeder.TryAsync(client, Track, Length, Snapshot, CancellationToken.None);
 
         Assert.Equal(LrcSeedConclusion.Unavailable, attempt.Conclusion);
         Assert.Equal(1, attempt.Tried);
@@ -211,7 +214,7 @@ public class LrcLibFailureTests
         };
         using var client = Client(stub, new FakeClock());
 
-        var attempt = await LrcTimelineSeeder.TryAsync(client, Track, TimeSpan.Zero, Snapshot, CancellationToken.None);
+        var attempt = await LrcTimelineSeeder.TryAsync(client, Track, Length, Snapshot, CancellationToken.None);
 
         Assert.Equal(LrcSeedConclusion.Unavailable, attempt.Conclusion);
         Assert.Equal(0, stub.SearchCalls);
@@ -228,7 +231,7 @@ public class LrcLibFailureTests
         };
         using var client = Client(stub, new FakeClock());
 
-        var attempt = await LrcTimelineSeeder.TryAsync(client, Track, TimeSpan.Zero, Snapshot, CancellationToken.None);
+        var attempt = await LrcTimelineSeeder.TryAsync(client, Track, Length, Snapshot, CancellationToken.None);
 
         Assert.Equal(LrcSeedConclusion.Mismatch, attempt.Conclusion);
         Assert.Equal(3, attempt.Tried);
@@ -241,7 +244,7 @@ public class LrcLibFailureTests
         var stub = new LrcLibStub { Get = () => Json(Synced(Snapshot)) };
         using var client = Client(stub, new FakeClock());
 
-        var attempt = await LrcTimelineSeeder.TryAsync(client, Track, TimeSpan.Zero, Snapshot, CancellationToken.None);
+        var attempt = await LrcTimelineSeeder.TryAsync(client, Track, Length, Snapshot, CancellationToken.None);
 
         Assert.Equal(LrcSeedConclusion.Accepted, attempt.Conclusion);
         Assert.Equal([1000L, 10000L, 20000L], attempt.Verdict.Offsets);
@@ -367,7 +370,7 @@ public class LrcLibFailureTests
             lrc.Append($"[{seconds / 60:00}:{seconds % 60:00}.00]{lines[i]}\n");
         }
 
-        return JsonSerializer.Serialize(new { syncedLyrics = lrc.ToString(), plainLyrics = (string?)null, instrumental = false });
+        return JsonSerializer.Serialize(new { syncedLyrics = lrc.ToString(), plainLyrics = (string?)null, instrumental = false, duration = 200 });
     }
 
     /// <summary>只有纯文本、没有时间戳的一份 —— 对补时间轴没用，搜索结果里要筛掉。</summary>

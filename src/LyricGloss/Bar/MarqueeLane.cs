@@ -111,8 +111,12 @@ public sealed class MarqueeLane : System.Windows.Controls.Decorator
     /// <summary>字的全宽比这一行多出多少（DIP）；不滚时为 0。</summary>
     public double Overflow => _overflow;
 
-    /// <summary>此刻往左挪了多少（DIP）。</summary>
+    /// <summary>已经走了多少（DIP，从句首那一头算起）。</summary>
     public double Offset => MarqueeMath.Offset(_overflow, _elapsed);
+
+    /// <summary>此刻左边遮住了多少（DIP）= 字往左挪了多少。从右到左的句子句首在右端，先露右端，见 <see cref="MarqueeMath.HiddenLeft"/>。</summary>
+    public double HiddenLeft => MarqueeMath.HiddenLeft(
+        _overflow, Offset, _text is { Visibility: Visibility.Visible, FlowDirection: FlowDirection.RightToLeft });
 
     /// <summary>这一行在滚（放不下、单行）。走完停在句尾时仍然是 true —— 裁剪与左边的渐隐还在。</summary>
     public bool Scrolls => MarqueeMath.Scrolls(_overflow);
@@ -273,9 +277,9 @@ public sealed class MarqueeLane : System.Windows.Controls.Decorator
             return;
         }
 
-        var offset = Offset;
+        var hidden = HiddenLeft;
         if (!ReferenceEquals(child.RenderTransform, _shift)) child.RenderTransform = _shift;
-        _shift.X = -offset;
+        _shift.X = -hidden;
 
         // 只裁左右：上下留足一整行的余量，字形的上伸下伸、罗马音那一条都不会被切。
         var width = _arranged.Width;
@@ -283,7 +287,7 @@ public sealed class MarqueeLane : System.Windows.Controls.Decorator
         _clip.Rect = new Rect(0, -height, Math.Max(0, width), height * 3);
         if (!ReferenceEquals(Clip, _clip)) Clip = _clip;
 
-        var (fadeLeft, fadeRight) = MarqueeMath.Fades(_overflow, offset);
+        var (fadeLeft, fadeRight) = MarqueeMath.Fades(_overflow, hidden);
         if (width <= 0 || (fadeLeft <= 0 && fadeRight <= 0))
         {
             if (OpacityMask is not null) OpacityMask = null;

@@ -351,6 +351,12 @@ public sealed class LrcLibClient : IDisposable
     {
         if (payload is null) return null;
 
+        var lyrics = ParseText(payload);
+        return lyrics is null ? null : lyrics with { Duration = payload.Length };
+    }
+
+    private static LrcLyrics? ParseText(GetResponse payload)
+    {
         // 纯器乐曲两个歌词字段都是空的，提前退出只是让日志读起来不像出错。
         if (payload.Instrumental) return null;
 
@@ -532,6 +538,20 @@ public sealed class LrcLibClient : IDisposable
         [JsonPropertyName("syncedLyrics")] public string? SyncedLyrics { get; set; }
         [JsonPropertyName("plainLyrics")] public string? PlainLyrics { get; set; }
         [JsonPropertyName("instrumental")] public bool Instrumental { get; set; }
+
+        /// <summary>
+        /// 秒，可能带小数。收成 JsonElement 再自己判类型：声明成 double 的话，库里哪一条写成了字符串，
+        /// 整个响应都会变成「脏 JSON」，一次搜索的二十份跟着一起作废。
+        /// </summary>
+        [JsonPropertyName("duration")] public JsonElement Duration { get; set; }
+
+        /// <summary>这份歌词对应的录音有多长；没写、写坏了都是 Zero（不知道）。</summary>
+        public TimeSpan Length =>
+            Duration.ValueKind == JsonValueKind.Number
+            && Duration.TryGetDouble(out var seconds)
+            && seconds is > 0 and < 24 * 60 * 60
+                ? TimeSpan.FromSeconds(seconds)
+                : TimeSpan.Zero;
     }
 }
 
@@ -541,6 +561,11 @@ public sealed class LrcLibClient : IDisposable
 /// </summary>
 public sealed record LrcLyrics(IReadOnlyList<string> Lines, IReadOnlyList<TimeSpan> Offsets, bool Synced)
 {
+    /// <summary>
+    /// lrclib 记着的录音时长，Zero = 它没写。借时间戳之前要拿它跟正在放的这首比，见 <c>LrcTimelineSeed.Evaluate</c>。
+    /// </summary>
+    public TimeSpan Duration { get; init; }
+
     /// <summary>
     /// 与真实 UIA 快照的行做**严格**比对：行数必须相同，且逐行 trim 后按序完全相等。
     /// 差一行、差一个字符，一律返回 false，整份预热作废。

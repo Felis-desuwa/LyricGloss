@@ -6,10 +6,10 @@ namespace LyricGloss.Core.Lyrics;
 /// <summary>问 lrclib 要一张时间轴，一次的结论。</summary>
 public enum LrcSeedConclusion
 {
-    /// <summary>某一份逐行相符，采纳它的时间戳。</summary>
+    /// <summary>某一份逐行相符、时长也对得上，采纳它的时间戳。</summary>
     Accepted,
 
-    /// <summary>lrclib 有这首，但没有一份与 Apple Music 逐行相符。本会话不必再问。</summary>
+    /// <summary>lrclib 有这首，但没有一份与 Apple Music 逐行相符、时长也对得上。本会话不必再问。</summary>
     Mismatch,
 
     /// <summary>lrclib 两个接口都明确答了「没有」。本会话不必再问。</summary>
@@ -36,9 +36,22 @@ public static class LrcTimelineSeeder
 {
     private const string LogTag = "[时间轴]";
 
+    /// <summary>
+    /// 现在能不能去问：时长没定下来就先不问（SMTC 换歌后 1–2 秒报 0）。调用方在占重试次数**之前**问这一句，
+    /// 时长一到下一拍自然就问了。不能拿档案里记着的时长顶替 —— 正在放的可能恰好是另一个版本，那正是要核对的东西。
+    /// </summary>
+    public static bool CanAsk(TimeSpan duration) => duration > TimeSpan.Zero;
+
     public static async Task<LrcSeedAttempt> TryAsync(
         LrcLibClient client, TrackInfo track, TimeSpan duration, IReadOnlyList<string> lines, CancellationToken ct)
     {
+        // 调用方没先问 CanAsk 时的兜底：一个请求都不发，也不下「没有」「对不上」这种本会话不再问的结论。
+        if (!CanAsk(duration))
+        {
+            return new LrcSeedAttempt(
+                LrcSeedConclusion.Unavailable, new LrcSeedResult(null, "还不知道这首有多长"), 0, "没问");
+        }
+
         var tried = 0;
         LrcSeedResult? last = null;
 
@@ -52,7 +65,7 @@ public static class LrcTimelineSeeder
         if (get.Status == LrcLibStatus.Found)
         {
             tried++;
-            var verdict = LrcTimelineSeed.Evaluate(get.Lyrics, lines);
+            var verdict = LrcTimelineSeed.Evaluate(get.Lyrics, lines, duration);
             if (verdict.Accepted) return new LrcSeedAttempt(LrcSeedConclusion.Accepted, verdict, tried, $"get {get.Detail}");
             last = verdict;
         }
@@ -66,7 +79,7 @@ public static class LrcTimelineSeeder
         foreach (var candidate in search.Candidates)
         {
             tried++;
-            var verdict = LrcTimelineSeed.Evaluate(candidate, lines);
+            var verdict = LrcTimelineSeed.Evaluate(candidate, lines, duration);
             if (verdict.Accepted)
             {
                 return new LrcSeedAttempt(LrcSeedConclusion.Accepted, verdict, tried, $"get {get.Detail}，search {search.Detail}");

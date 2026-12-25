@@ -36,17 +36,26 @@ public sealed partial class LyricsOverlayController : IDisposable
     private readonly UiaCaptureScheduler _scheduler;
     private readonly SmtcWatcher _smtc;
     private readonly LyricsClickHook? _clickHook;
+
+    /// <summary>
+    /// 缓存库。**读写一律走 <see cref="_store"/>**，不要直接调它：这里大多在界面线程上，漏兜一处，库里坏一页就整个程序退出。
+    /// 直接用它的只剩三处：交给自己会兜错的 <c>AppleStructureSource</c>、「清空档案」（失败要报给设置窗口）、退出时关库。
+    /// </summary>
     private readonly TranslationCache _cache;
+    private readonly CacheGuard _store;
     private readonly WindowEventTracker _windowEvents;
 
     /// <summary>当前生效的译文，连同它的来源原文 —— 后者用于逐行二次校验。</summary>
     private TranslationResult _translations = TranslationResult.Empty;
 
     /// <summary>
-    /// 眼下这份 <see cref="_translations"/> 存在缓存的哪个模型键下。换宿主时迁移过去的那份要按**同一个键**再落一份 ——
-    /// 中途在设置里换了模型的话，照当前设置拼键就把旧模型的译文混进了新模型的键里。
+    /// 眼下这份 <see cref="_translations"/> 是按什么翻的（引擎、模型、目标语言）。换宿主时迁移过去的那份要按**同一个键**再落一份 ——
+    /// 中途在设置里换了模型或语言的话，照当前设置拼键就把旧的译文混进了新的键里。
+    ///
+    /// 三个字段只在 <see cref="HoldTranslations"/> 里一起换。原来模型是起翻译那一刻就先换掉的，而那时手上还是上一份译文：
+    /// 新的一批还没回来又切回去的话，旧译文就顶着新的名头被存下去。
     /// </summary>
-    private string _translationsModel = string.Empty;
+    private TranslationStamp _translationsStamp = TranslationStamp.None;
     private string[] _translationSource = [];
 
     /// <summary>用户主动要求重译时置位，让下一次触发绕过缓存。</summary>
@@ -94,15 +103,23 @@ public sealed partial class LyricsOverlayController : IDisposable
     /// 它**不能**直接按指纹存进缓存就算数 —— lrclib 的文本经过 trim，
     /// 而快照指纹用的是 UIA 原文，只要 Apple Music 的行带了首尾空白，指纹就对不上。
     /// 所以留在内存里，等真正的快照到手时用 MatchesExactly 逐行比一遍，
-    /// 通过了才按**真实指纹**落缓存。差一个字符就整份丢弃。
+    /// 通过了才按**真实指纹**落缓存。差一个字符就整份丢弃；引擎、模型、提示词、语言换过也丢弃。
     /// </summary>
-    private (LrcLyrics Lyrics, TranslationResult Translation)? _prewarm;
+    private PrewarmedTranslation? _prewarm;
 
     private LrcLibClient? _lrcLib;
     private readonly Lock _lrcGate = new();
 
     /// <summary>
-    /// 每个指纹找 lrclib 要时间轴问到哪一步了。有结论（采纳 / 没有 / 对不上）的本会话不再问 ——
+    /// 歌名与歌词页说的是不是同一首。归档、刷新「最近确认过」、拿歌名去问 lrclib 都要它点头。每一拍喂一次，
+    /// 结果留在 <see cref="_pairSettled"/>（这一拍之内有效）。见 <see cref="TrackLyricPairing"/>。
+    /// </summary>
+    private readonly TrackLyricPairing _pairing = new();
+    private bool _pairSettled;
+
+    /// <summary>
+    /// 每一对（曲目, 指纹）找 lrclib 要时间轴问到哪一步了（键见 <see cref="TrackLyricPairing.KeyFor"/>）。
+    /// 有结论（采纳 / 没有 / 对不上）的本会话不再问 ——
     /// 采集每 200ms 一拍，不记住的话一首冷门曲会在一分钟里打出三百次 404。
     /// 这一次没问成（429 / 5xx / 超时）的按 1、5、15 分钟退避再问，见 <see cref="LrcSeedSchedule"/>。
     /// 原来是一个只进不出的 HashSet，一次 503 就等于这首整个会话不再问。
@@ -110,7 +127,7 @@ public sealed partial class LyricsOverlayController : IDisposable
     private readonly LrcSeedSchedule _timelineSeeds = new();
 
     /// <summary>
-    /// 每个指纹上一次问 lrclib 的结果（歌词条上「 —— 」后面那半句）。空串表示正在问。
+    /// 每一对（曲目, 指纹）上一次问 lrclib 的结果（歌词条上「 —— 」后面那半句）。空串表示正在问。
     ///
     /// 拿来写进歌词条那句提示：用户看到"时间轴 0/66"却不知道 lrclib 到底试没试过、
     /// 结果如何 —— 那和没有这个功能是一样的体验。
@@ -174,7 +191,13 @@ public sealed partial class LyricsOverlayController : IDisposable
         _arbiter = new HostArbiter(selectors);
         _scheduler = new UiaCaptureScheduler(_arbiter);
         _smtc = new SmtcWatcher();
-        _cache = new TranslationCache(TranslationCache.DefaultPath);
+
+        var opened = OpenedCache.Open(TranslationCache.DefaultPath);
+        _cache = opened.Cache;
+        CacheNotice = opened.Notice;
+        _store = new CacheGuard(_cache);
+        _store.DamageFound += () => _dispatcher.BeginInvoke(() => CacheTrouble?.Invoke(OpenedCache.DamagedNotice));
+
         _timelineGate = new TimelineFeedGate(_timeline);
 
         _scheduler.Captured += OnCaptured;
@@ -253,6 +276,12 @@ public sealed partial class LyricsOverlayController : IDisposable
     /// </summary>
     public event Action<string>? TranslationFailed;
 
+    /// <summary>启动时缓存库换过新的、或者打不开：给用户看的一句话。一切正常是空串。由 App 弹一次托盘气泡。</summary>
+    public string CacheNotice { get; }
+
+    /// <summary>运行途中读到缓存库里有坏的内容（在 UI 线程上发，一次运行最多一次，参数是给人看的话）。由 App 弹一次托盘气泡。</summary>
+    public event Action<string>? CacheTrouble;
+
     /// <summary>
     /// 重译当前这首。
     ///
@@ -311,25 +340,10 @@ public sealed partial class LyricsOverlayController : IDisposable
     }
 
     /// <summary>
-    /// 起 SMTC，限时 5 秒。
-    /// WaitAsync 只是不再等它，底下那个调用该挂还挂着 —— 但它挂在自己的任务上，
-    /// 影响不到已经跑起来的采集线程，这正是我们要的。
+    /// 起 SMTC。第一次试完就回来（单次限时 4 秒），成没成都不抛；
+    /// 没成的话 SmtcWatcher 自己在后台接着试，日志也由它记。
     /// </summary>
-    private async Task StartSmtcAsync()
-    {
-        try
-        {
-            await _smtc.StartAsync().WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
-        }
-        catch (TimeoutException)
-        {
-            Log.Write("[SMTC] 5 秒未就绪，跳过。跳转响应会略慢，歌词采集不受影响。");
-        }
-        catch (Exception ex)
-        {
-            Log.Write($"[SMTC] 启动失败：{ex.GetType().Name} {ex.Message}。歌词采集不受影响。");
-        }
-    }
+    private Task StartSmtcAsync() => _smtc.StartAsync();
 
     /// <summary>
     /// 看门狗跑在 UI 线程上，独立于采集线程 ——
@@ -342,7 +356,8 @@ public sealed partial class LyricsOverlayController : IDisposable
             Interval = TimeSpan.FromMilliseconds(500),
         };
 
-        _watchdog.Tick += (_, _) =>
+        // 必须包 Steady：它只在这里 Start 一次，抛一次就停到退出，之后没有任何地方会把它开回来。
+        _watchdog.Tick += ErrorNet.Steady(() =>
         {
             if (_disposed) return;
 
@@ -396,7 +411,7 @@ public sealed partial class LyricsOverlayController : IDisposable
             // 歌词条不跟着一起消失：采集停了只说明 Apple Music 那边没得看了，
             // 而离线推算恰恰是为这种时候准备的。降级歌词区，不撤整个窗口。
             PresentBarOffline();
-        };
+        });
 
         _watchdog.Start();
     }
@@ -641,6 +656,10 @@ public sealed partial class LyricsOverlayController : IDisposable
     private void LearnTimeline(CaptureResult result, bool liveHost)
     {
         var snapshot = result.Snapshot;
+        _pairSettled = false;
+
+        // 看不见歌词的时候歌名照样在换（没有歌词的歌、歌词页关着），它也得知道。
+        _pairing.SeeTrack(_smtc.CurrentTrack, _smtc.IsPlaying, Environment.TickCount64);
 
         // 宿主没了（歌词页关掉、最小化、窗口没了）：学习器回到未播种。原来这里直接 return、学习器还攥着关掉之前的下标，
         // 重新打开时把「此刻」记成当时那一行的起点 —— 那一行早在看不见的时候就开唱了。
@@ -656,6 +675,10 @@ public sealed partial class LyricsOverlayController : IDisposable
             _liveLearnerFingerprint = string.Empty;
             return;
         }
+
+        // 每一拍都要喂，它靠连续看到来计时。排在归档之前：同一拍里 ArchiveSnapshot 也看这个结果。
+        _pairSettled = _pairing.Observe(
+            _smtc.CurrentTrack, snapshot.DocFingerprint, _smtc.IsPlaying, Environment.TickCount64);
 
         // 换歌了：把上一首学到的落库，再重置。
         // 必须用学习器自己记的指纹，不能用手上这份快照的 —— 否则会把上一首的时间轴写到新指纹下。
@@ -700,6 +723,9 @@ public sealed partial class LyricsOverlayController : IDisposable
     {
         if (!snapshot.HasLyrics) return;
 
+        // 问 lrclib 靠的是歌名。换歌换到一半时拿上一首的歌名去问，问来的「没有」会算到这份歌词头上。
+        if (!_pairSettled) return;
+
         // 已经满了就不必问人家。补洞才是这件事的意义。
         if (HasCompleteTimeline(snapshot.Lines.Count)) return;
 
@@ -717,17 +743,16 @@ public sealed partial class LyricsOverlayController : IDisposable
     {
         if (archive is null || archive.Lines.Count < 2) return;
 
-        // 档案时长比 SMTC 的更可信：它是这份歌词被观测到时记下来的。
-        var duration = _smtc.Duration > TimeSpan.Zero
-            ? _smtc.Duration
-            : TimeSpan.FromMilliseconds(archive.DurationMs);
-
-        SeedTimeline(archive.DocFingerprint, archive.Lines, duration);
+        // 时长只认 SMTC 此刻报的。原来它还没报出来时拿档案里记着的顶替，可正在放的也许恰好是另一个版本 ——
+        // 那正是核对时长要挡的。等一两秒它就报了，那时再问。
+        SeedTimeline(archive.DocFingerprint, archive.Lines, _smtc.Duration);
     }
 
-    /// <summary>这一首上次问 lrclib 的结果，给界面用。没问过返回 null。</summary>
+    /// <summary>此刻这首歌的这份歌词，上次问 lrclib 的结果，给界面用。没问过返回 null。</summary>
     public string? TimelineSeedOutcome(string fingerprint) =>
-        _timelineSeedOutcome.TryGetValue(fingerprint, out var reason) ? reason : null;
+        _timelineSeedOutcome.TryGetValue(TrackLyricPairing.KeyFor(_smtc.CurrentTrack, fingerprint), out var reason)
+            ? reason
+            : null;
 
     private void SeedTimeline(string fingerprint, IReadOnlyList<string> lines, TimeSpan duration)
     {
@@ -737,6 +762,11 @@ public sealed partial class LyricsOverlayController : IDisposable
         var track = _smtc.CurrentTrack;
         if (track.IsEmpty) return;
 
+        // 时长还没报出来（换歌后一两秒）：先不问，也不占重试次数，下一拍再来。
+        if (!LrcTimelineSeeder.CanAsk(duration)) return;
+
+        var pair = TrackLyricPairing.KeyFor(track, fingerprint);
+
         // 去重表要等到**真的要发请求了**才标记。
         //
         // 这一句原本排在上面那道曲目判断之前，于是启动阶段必然踩中：
@@ -745,19 +775,19 @@ public sealed partial class LyricsOverlayController : IDisposable
         // 这首歌整个会话再也不会问 lrclib。症状是"第一首歌的时间轴永远只能靠听"，
         // 而且与"lrclib 上没这首"在用户那边完全无法区分。
         var now = DateTimeOffset.UtcNow;
-        if (!_timelineSeeds.IsDue(fingerprint, now)) return;
+        if (!_timelineSeeds.IsDue(pair, now)) return;
 
         // lrclib 刚回过 429：冷却期间谁都不问它（冷却记在客户端上，预热那条路也守着）。
         // 不占这首的重试次数 —— 冷却一过，下一拍自然会问。
         var client = EnsureLrcLib();
         if (client.CooldownRemaining > TimeSpan.Zero)
         {
-            _timelineSeedOutcome.TryAdd(fingerprint, LrcSeedSchedule.UnavailableNotice);
+            _timelineSeedOutcome.TryAdd(pair, LrcSeedSchedule.UnavailableNotice);
             return;
         }
 
-        _timelineSeeds.TryBegin(fingerprint, now);
-        _timelineSeedOutcome[fingerprint] = string.Empty;
+        _timelineSeeds.TryBegin(pair, now);
+        _timelineSeedOutcome[pair] = string.Empty;
 
         _ = Task.Run(async () =>
         {
@@ -777,49 +807,60 @@ public sealed partial class LyricsOverlayController : IDisposable
                     Log.Write($"[时间轴] lrclib 未采纳：试了 {attempt.Tried} 份，" +
                               $"最后一条判据「{attempt.Verdict.Reason}」（{attempt.Detail}） 指纹={Short(fingerprint)}");
 
-                    _dispatcher.BeginInvoke(() => CompleteSeed(fingerprint, attempt.Conclusion, attempt.Tried));
+                    _dispatcher.BeginInvoke(() => CompleteSeed(pair, fingerprint, attempt.Conclusion, attempt.Tried));
                     return;
                 }
 
                 // 合并语义（旧值优先）：本机实测到的锚点保持不动，lrclib 只填空洞。
                 // 观测值系统性偏晚而 lrclib 是精确的，混在一起最多差一个采集周期，
                 // 而覆盖掉实测值就等于用第三方数据推翻本机观测 —— 那个方向不能开。
-                var anchors = _cache.PutTimeline(fingerprint, attempt.Verdict.Offsets!);
+                var anchors = 0;
+                if (!_store.Write(
+                        "存 lrclib 时间轴",
+                        cache => anchors = cache.PutTimeline(fingerprint, attempt.Verdict.Offsets!),
+                        wait: true))
+                {
+                    // 没存进去就等于没问成，按退避再来。
+                    _dispatcher.BeginInvoke(
+                        () => CompleteSeed(pair, fingerprint, LrcSeedConclusion.Unavailable, attempt.Tried));
+                    return;
+                }
+
                 Log.Write($"[时间轴] lrclib {attempt.Verdict.Reason}，合并后 {anchors}/{lines.Count} " +
                           $"指纹={Short(fingerprint)}");
 
                 // 立刻让基线反映进来，否则右上角那个进度要等到换指纹才跳。
                 _dispatcher.BeginInvoke(() =>
                 {
-                    CompleteSeed(fingerprint, LrcSeedConclusion.Accepted, attempt.Tried);
+                    CompleteSeed(pair, fingerprint, LrcSeedConclusion.Accepted, attempt.Tried);
                     ReloadTimelineBaseline(fingerprint);
                 });
             }
             catch (Exception ex)
             {
-                // 25 秒总时限到了（OperationCanceledException）、写库出错：这一次算没问成，按退避再问。
+                // 25 秒总时限到了（OperationCanceledException）或者别的意外：这一次算没问成，按退避再问。
                 // 原来这里什么都不写，歌词条上那句一直停在「正在问 lrclib…」。
                 Log.Write(ex is OperationCanceledException
                     ? $"[时间轴] lrclib 25 秒内没问完 指纹={Short(fingerprint)}"
                     : $"[时间轴] lrclib 取时间戳失败：{ex.GetType().Name} {ex.Message}");
-                _dispatcher.BeginInvoke(() => CompleteSeed(fingerprint, LrcSeedConclusion.Unavailable, 0));
+                _dispatcher.BeginInvoke(() => CompleteSeed(pair, fingerprint, LrcSeedConclusion.Unavailable, 0));
             }
         });
     }
 
     /// <summary>问完一次（UI 线程上）：记进 <see cref="_timelineSeeds"/>，换上歌词条那句话。</summary>
-    private void CompleteSeed(string fingerprint, LrcSeedConclusion conclusion, int tried)
+    private void CompleteSeed(string pair, string fingerprint, LrcSeedConclusion conclusion, int tried)
     {
         var now = DateTimeOffset.UtcNow;
-        var next = _timelineSeeds.Complete(fingerprint, conclusion, tried, now);
+        var next = _timelineSeeds.Complete(pair, conclusion, tried, now);
 
         if (conclusion == LrcSeedConclusion.Accepted)
         {
-            _timelineSeedOutcome.Remove(fingerprint);
+            _timelineSeedOutcome.Remove(pair);
             return;
         }
 
-        _timelineSeedOutcome[fingerprint] = next.Notice;
+        _timelineSeedOutcome[pair] = next.Notice;
 
         if (conclusion != LrcSeedConclusion.Unavailable) return;
 
@@ -857,15 +898,7 @@ public sealed partial class LyricsOverlayController : IDisposable
         if (string.Equals(_timelineBaselineFingerprint, fingerprint, StringComparison.Ordinal)) return;
 
         _timelineBaselineFingerprint = fingerprint;
-        try
-        {
-            _timelineBaseline = _cache.GetTimeline(fingerprint);
-        }
-        catch (Exception ex)
-        {
-            _timelineBaseline = null;
-            Log.WriteDeduped("[时间轴]", $"读基线失败：{ex.GetType().Name}");
-        }
+        _timelineBaseline = _store.Read("读时间轴", cache => cache.GetTimeline(fingerprint), null);
     }
 
     /// <summary>库里那份变了，强制重读一次。</summary>
@@ -906,17 +939,12 @@ public sealed partial class LyricsOverlayController : IDisposable
         var fingerprint = _timeline.DocFingerprint;
         if (fingerprint.Length == 0) return;
 
-        try
-        {
-            // 带上这一轮的观测编号：库里的纠错要「两遍独立观测」才改旧值，同一轮反复落库不能自己给自己作证。
-            var observation = _timeline.BuildObservation();
-            if (observation is not null) _cache.PutTimeline(fingerprint, observation.Offsets, session: observation.Session);
-        }
-        catch (Exception ex)
-        {
-            // 学时间轴是纯附加功能，写不进去不该影响任何主流程。
-            Log.Write($"[时间轴] 落库失败：{ex.GetType().Name} {ex.Message}");
-        }
+        // 带上这一轮的观测编号：库里的纠错要「两遍独立观测」才改旧值，同一轮反复落库不能自己给自己作证。
+        // 学时间轴是纯附加功能，写不进去不该影响任何主流程；反正还会反复写，这一次没成下一次补上。
+        if (_timeline.BuildObservation() is not { } observation) return;
+        _store.Write(
+            "存时间轴",
+            cache => cache.PutTimeline(fingerprint, observation.Offsets, session: observation.Session));
     }
 
     /// <summary>
@@ -932,15 +960,10 @@ public sealed partial class LyricsOverlayController : IDisposable
         var track = _smtc.CurrentTrack;
         if (track.IsEmpty) return new TimelineForgetResult(false, 0, 0);
 
-        var fingerprints = new HashSet<string>(StringComparer.Ordinal);
-        try
-        {
-            foreach (var archive in _cache.FindArchives(track.Title, track.Artist)) fingerprints.Add(archive.DocFingerprint);
-        }
-        catch (Exception ex)
-        {
-            Log.Write($"[时间轴] 忘掉这首：查档案失败 {ex.GetType().Name}");
-        }
+        var fingerprints = _store
+            .Read<IReadOnlyList<LyricArchive>>("忘掉时间轴时查档案", cache => cache.FindArchives(track.Title, track.Artist), [])
+            .Select(archive => archive.DocFingerprint)
+            .ToHashSet(StringComparer.Ordinal);
 
         // 没开离线歌词时档案表里没有这首，但歌词页开着的话学习器手上那份就是它（换歌时学习器跟着换指纹）。
         // 判「歌词页开着、学习器正喂着这份」用 _liveLearnerFingerprint，不用 _hasLiveHost（见字段注释）。
@@ -948,14 +971,7 @@ public sealed partial class LyricsOverlayController : IDisposable
         if (LearnerIsLive(learnerFingerprint, _liveLearnerFingerprint)) fingerprints.Add(learnerFingerprint);
 
         var removed = 0;
-        try
-        {
-            removed = _cache.DeleteTimelines(fingerprints);
-        }
-        catch (Exception ex)
-        {
-            Log.Write($"[时间轴] 忘掉这首：删除失败 {ex.GetType().Name}");
-        }
+        _store.Write("忘掉时间轴", cache => removed = cache.DeleteTimelines(fingerprints), wait: true);
 
         var resetLearner = learnerFingerprint.Length > 0 && fingerprints.Contains(learnerFingerprint);
         if (resetLearner)
@@ -1033,16 +1049,8 @@ public sealed partial class LyricsOverlayController : IDisposable
     /// </summary>
     private IReadOnlyList<long>? ReadTimeline(string fingerprint, int lineCount)
     {
-        try
-        {
-            var offsets = _cache.GetTimeline(fingerprint);
-            return offsets is not null && offsets.Count == lineCount ? offsets : null;
-        }
-        catch (Exception ex)
-        {
-            Log.Write($"[导出] 读时间轴失败：{ex.GetType().Name}");
-            return null;
-        }
+        var offsets = _store.Read("导出时读时间轴", cache => cache.GetTimeline(fingerprint), null);
+        return offsets is not null && offsets.Count == lineCount ? offsets : null;
     }
 
     /// <summary>Apple Music 里跳转过：歌词条上副歌逐字从这一句开头重新计时（见 <c>LyricBarWindow.RestartWords</c>）。UI 线程。</summary>
@@ -1094,38 +1102,24 @@ public sealed partial class LyricsOverlayController : IDisposable
 
                 if (lyrics is null || lyrics.Lines.Count == 0) return;
 
-                var engineName = BuildTranslator(out var translator);
+                // 引擎、模型、提示词、语言在这一刻定下来，一直跟到采纳那一步。
+                var stamp = BuildTranslator(out var translator);
                 if (translator is null) return;
 
-                var model = translator.Model;
-                var fingerprint = lyrics.ComputeFingerprint();
-
-                var cached = _cache.Get(fingerprint, engineName, _settings.TargetLanguage, model);
-                if (cached is not null && cached.IsComplete)
+                using (translator)
                 {
-                    translator.Dispose();
-                    _dispatcher.BeginInvoke(() => _prewarm = (lyrics, cached));
-                    return;
-                }
-
-                var pipeline = new TranslationPipeline(translator);
-                try
-                {
-                    var result = await pipeline
-                        .TranslateAsync(lyrics.Lines, fingerprint, track, cts.Token)
+                    var warm = await PrewarmedTranslation
+                        .RunAsync(lyrics, track, translator, stamp, _store, cts.Token)
                         .ConfigureAwait(false);
 
-                    _cache.Put(result, _settings.TargetLanguage, track.Title, track.Artist, model);
-                    _cache.AddUsage(
-                        _settings.Engine.ToString(), model,
-                        result.Usage.PromptTokens, result.Usage.CompletionTokens, 1);
+                    if (warm is null)
+                    {
+                        Log.Write("[预热] 一行都没翻出来，不留");
+                        return;
+                    }
 
                     Log.Write($"[预热] lrclib {lyrics.Lines.Count} 行已翻好，等歌词页打开后逐行比对");
-                    _dispatcher.BeginInvoke(() => _prewarm = (lyrics, result));
-                }
-                finally
-                {
-                    translator.Dispose();
+                    _dispatcher.BeginInvoke(() => _prewarm = warm);
                 }
             }
             catch (OperationCanceledException)
@@ -1206,7 +1200,7 @@ public sealed partial class LyricsOverlayController : IDisposable
         if (fingerprint == _translatingFingerprint) return;
 
         var source = snapshot.ToTextArray();
-        var engineName = BuildTranslator(out var translator);
+        var stamp = BuildTranslator(out var translator);
 
         if (translator is null)
         {
@@ -1214,32 +1208,20 @@ public sealed partial class LyricsOverlayController : IDisposable
             return;
         }
 
-        // 模型要在 translator 被释放之前取 —— 它是缓存键的一部分，
-        // 换模型必须重译，否则用户换了个更强的模型却看到一模一样的旧译文。
-        //
-        // 自定义提示词同理，而且更隐蔽：改了提示词等于换了一套译文标准，
-        // 但指纹、引擎、语言、模型四项一个都没变，缓存照命中不误 ——
-        // 用户会看到译文一个字都没改，以为设置没生效。把提示词的短哈希拼进模型名解决。
-        // 改回内置模板时哈希为空串，自动落回原来的键，之前的缓存照样能用。
-        var model = CacheModelKey(translator);
-
         Log.Write($"[翻译] 触发。指纹={Short(fingerprint)} 行数={source.Length} "
-                  + $"引擎={engineName}/{model}");
+                  + $"引擎={stamp.Engine}/{stamp.Model}");
 
         var forced = _forceRetranslate;
         _forceRetranslate = false;
 
         // 缓存命中：秒出，且不消耗任何 API。
         // 传 source 进去是为了让老库里没记过缺失行的记录能拿原文重算，历史缓存自愈。
-        var cached = forced
-            ? null
-            : _cache.Get(fingerprint, engineName, _settings.TargetLanguage, model, source);
+        // 库读不出来就当没有、照常翻译。一首只读这一次，读不到就要花钱重翻，所以库正忙时也等一下（wait）。
+        var cached = forced ? null : _store.Read("读译文", cache => stamp.Load(cache, fingerprint, source), null, wait: true);
         if (cached is not null)
         {
-            _translations = cached;
-            _translationSource = source;
+            HoldTranslations(cached, source, stamp);
             _translatingFingerprint = fingerprint;
-            _translationsModel = model;
 
             if (cached.IsComplete)
             {
@@ -1255,7 +1237,7 @@ public sealed partial class LyricsOverlayController : IDisposable
             Log.Write($"[翻译] 命中缓存但不完整，{cached.TranslatedCount}/{source.Length} 行，"
                       + $"补译 {cached.MissingIndices.Count} 行");
             StatusChanged?.Invoke($"正在补译缺失的 {cached.MissingIndices.Count} 行…");
-            StartTranslation(translator, engineName, model, source, fingerprint, cached);
+            StartTranslation(translator, stamp, stamp, source, fingerprint, cached);
             return;
         }
 
@@ -1263,23 +1245,24 @@ public sealed partial class LyricsOverlayController : IDisposable
         // 指纹因此不同，旧译文整份作废、按新指纹重翻一遍 ——
         // "点完迷你播放器要等好几秒译文才出现"的那几秒，全部是这一趟模型往返。
         // 按原文逐字相同把译文迁过来即可，判据与渲染时那道内容校验一模一样，不放松任何约束。
+        // 目标语言换过的不迁：那是另一种语言的译文。
         if (!forced)
         {
             var inherited = TranslationInheritance.Inherit(
-                _translations, _translationSource, fingerprint, source);
+                _translations, _translationSource, _translationsStamp, fingerprint, source, stamp);
 
             if (inherited is not null)
             {
-                _translations = inherited;
-                _translationSource = source;
+                // 它是按什么翻的不变，仍存在原来的键下。
+                var original = _translationsStamp;
+                HoldTranslations(inherited, source, original);
                 _translatingFingerprint = fingerprint;
 
                 if (inherited.IsComplete)
                 {
                     // 按新指纹也落一份：下次再切过来就是普通的缓存命中，连迁移这一步都省了。
                     translator.Dispose();
-                    _cache.Put(inherited, _settings.TargetLanguage,
-                        _smtc.CurrentTrack.Title, _smtc.CurrentTrack.Artist, InheritedModel(model));
+                    _store.Write("存迁移的译文", cache => original.Save(cache, inherited, _smtc.CurrentTrack), wait: true);
 
                     Log.Write($"[翻译] 沿用当前曲目已有的译文，{inherited.TranslatedCount}/{source.Length} 行，未发起请求");
                     StatusChanged?.Invoke($"已沿用当前曲目的译文（{inherited.TranslatedCount}/{source.Length} 行）");
@@ -1289,7 +1272,7 @@ public sealed partial class LyricsOverlayController : IDisposable
                 // 新排版多出来的那几行旧译文里没有。只补这几行，不为它们重翻整首。
                 Log.Write($"[翻译] 沿用当前曲目已有的译文，缺 {inherited.MissingIndices.Count} 行，转补译");
                 StatusChanged?.Invoke($"正在补译新增的 {inherited.MissingIndices.Count} 行…");
-                StartTranslation(translator, engineName, InheritedModel(model), source, fingerprint, inherited);
+                StartTranslation(translator, stamp, original, source, fingerprint, inherited);
                 return;
             }
 
@@ -1302,49 +1285,47 @@ public sealed partial class LyricsOverlayController : IDisposable
             }
         }
 
-        // 缓存没有，但歌词页打开前已经按 lrclib 预翻过一份 —— 逐行完全一致才认。
-        if (!forced && _prewarm is { } warm && warm.Lyrics.MatchesExactly(source))
+        // 缓存没有，但歌词页打开前已经按 lrclib 预翻过一份 —— 逐行完全一致、引擎与语言也没换过才认。
+        // 预热那份是按 lrclib 的指纹翻的，比对通过之后按真实指纹重新装一份。
+        if (!forced && _prewarm?.AdoptFor(fingerprint, source, stamp) is { } adopted)
         {
             translator.Dispose();
 
-            // 预热那份是按 lrclib 的指纹翻的，逐行比对通过之后按真实指纹重新装一份。
-            var adopted = new TranslationResult(
-                fingerprint, [.. warm.Translation.Lines], warm.Translation.Engine,
-                warm.Translation.MissingIndices, warm.Translation.Usage);
-            _translations = adopted;
-            _translationSource = source;
+            HoldTranslations(adopted, source, stamp);
             _translatingFingerprint = fingerprint;
-            _translationsModel = model;
             _prewarm = null;
 
             // 按**真实**指纹落一份，下次播放走正常的缓存命中，不必再依赖预热。
-            _cache.Put(adopted, _settings.TargetLanguage, _smtc.CurrentTrack.Title, _smtc.CurrentTrack.Artist, model);
+            _store.Write("存预热译文", cache => stamp.Save(cache, adopted, _smtc.CurrentTrack), wait: true);
             Log.Write($"[翻译] 采纳预热译文，{adopted.TranslatedCount}/{source.Length} 行");
             StatusChanged?.Invoke($"已采用提前翻译的结果（{adopted.TranslatedCount}/{source.Length} 行）");
             return;
         }
 
-        StartTranslation(translator, engineName, model, source, fingerprint, baseResult: null);
+        StartTranslation(translator, stamp, stamp, source, fingerprint, baseResult: null);
     }
 
-    /// <summary>
-    /// 缓存键里的模型名：模型 + 自定义提示词的短哈希。
-    /// 实时与离线（档案）两条路都从这里取，两边的键才会一样。
-    /// </summary>
-    private string CacheModelKey(ITranslator translator) =>
-        translator.Model + Prompts.TemplateTag(_settings.SystemPrompt);
-
-    /// <summary>迁移过来的译文沿用它原来的键；还不知道（刚启动）就用这一次的。</summary>
-    private string InheritedModel(string model) => _translationsModel.Length > 0 ? _translationsModel : model;
+    /// <summary>换上一份译文：译文、它的原文、它是按什么翻的，三样必须一起换（见 <see cref="_translationsStamp"/>）。</summary>
+    private void HoldTranslations(TranslationResult result, string[] source, TranslationStamp stamp)
+    {
+        _translations = result;
+        _translationSource = source;
+        _translationsStamp = stamp;
+    }
 
     /// <summary>
     /// 起一个后台翻译。<paramref name="baseResult"/> 非空表示这是**补译**：
     /// 只翻它记录的缺失行，回来后并进它，而不是从头再翻一遍整首。
     /// </summary>
+    /// <param name="worker">这一趟真正干活的引擎与模型，用量记在它名下。</param>
+    /// <param name="saveAs">
+    /// 结果存在哪个键下，**现在就定死**：回来要几秒到几十秒，那时设置里的语言、模型可能已经换过了。
+    /// 补译迁移来的译文时它是原来那份的键，与 <paramref name="worker"/> 可以不同。
+    /// </param>
     private void StartTranslation(
         ITranslator translator,
-        string engineName,
-        string model,
+        TranslationStamp worker,
+        TranslationStamp saveAs,
         string[] source,
         string fingerprint,
         TranslationResult? baseResult)
@@ -1357,7 +1338,6 @@ public sealed partial class LyricsOverlayController : IDisposable
         var token = _translationCts.Token;
         var track = _smtc.CurrentTrack;
         var patching = baseResult is not null;
-        _translationsModel = model;
         if (!patching) StatusChanged?.Invoke($"正在翻译：{track}");
 
         _ = Task.Run(async () =>
@@ -1372,23 +1352,26 @@ public sealed partial class LyricsOverlayController : IDisposable
                     // 补译时不接这个事件 —— 半份补丁单独回填会把已有的译文覆盖成空。
                     onPartial: patching
                         ? null
-                        : partial => _dispatcher.BeginInvoke(() => AdoptTranslation(partial, source, fingerprint)),
+                        : partial => _dispatcher.BeginInvoke(() => AdoptTranslation(partial, source, fingerprint, saveAs)),
 
                     onCompleted: (result, produced) =>
                     {
-                        _cache.Put(result, _settings.TargetLanguage, track.Title, track.Artist, model);
+                        // 存不进去只记日志：译文已经在手上了，照常显示。原来写库出错会冒进 TranslationJob 的兜底，
+                        // 花钱翻好的一首被报成「翻译失败」，屏幕上一个字都没有。
+                        _store.Write("存译文", cache => saveAs.Save(cache, result, track), wait: true);
 
-                        // 用量按引擎族名分组，不带模型名 —— 否则换一次模型界面上就多一行。
                         // 补译不算新的一首歌，songs 传 0。
-                        // 族名从这一趟自己的引擎名里取，不取设置里此刻的值：译到一半用户可能已经换了一家。
-                        _cache.AddUsage(
-                            engineName.Split('/', 2)[0], model,
-                            produced.Usage.PromptTokens, produced.Usage.CompletionTokens,
-                            patching ? 0 : 1);
+                        _store.Write(
+                            "记用量",
+                            cache => cache.AddUsage(
+                                worker.EngineFamily, worker.Model,
+                                produced.Usage.PromptTokens, produced.Usage.CompletionTokens,
+                                patching ? 0 : 1),
+                            wait: true);
 
                         _dispatcher.BeginInvoke(() =>
                         {
-                            AdoptTranslation(result, source, fingerprint);
+                            AdoptTranslation(result, source, fingerprint, saveAs);
                             StatusChanged?.Invoke(
                                 $"{(patching ? "补译完成" : "翻译完成")}（{result.TranslatedCount}/{source.Length} 行）");
                         });
@@ -1416,20 +1399,29 @@ public sealed partial class LyricsOverlayController : IDisposable
     /// 采纳一份译文。带指纹检查是因为回填是异步的 ——
     /// 结果回来时用户可能已经切歌了，那份译文必须直接丢弃。
     /// </summary>
-    private void AdoptTranslation(TranslationResult result, string[] source, string fingerprint)
+    private void AdoptTranslation(TranslationResult result, string[] source, string fingerprint, TranslationStamp stamp)
     {
         if (_translatingFingerprint != fingerprint) return;
-        _translations = result;
-        _translationSource = source;
+        HoldTranslations(result, source, stamp);
     }
 
     /// <summary>
-    /// 按配置构造翻译后端，返回引擎名（用作缓存键的一部分）。
-    /// 引擎名包含模型，因此换模型后会重新翻译而不是复用旧译文。
+    /// 按配置构造翻译后端，连同它的译文该存在哪个键下（<see cref="TranslationStamp"/>）。没有可用后端时返回
+    /// <see cref="TranslationStamp.None"/>。实时、预热与离线（档案）三条路都从这里取，键才会一样。
+    ///
+    /// 设置只在这里读一遍，语言与提示词交给后端的和进缓存键的是同一份：设置窗口随时可能改，
+    /// 分两次读的话，可能按简体翻、按繁體存。
+    ///
+    /// 模型是键的一部分：换模型必须重译，否则用户换了个更强的模型却看到一模一样的旧译文。
+    /// 自定义提示词同理，而且更隐蔽：改了提示词等于换了一套译文标准，但指纹、引擎、语言、模型四项一个都没变，
+    /// 缓存照命中不误 —— 用户会看到译文一个字都没改，以为设置没生效。把提示词的短哈希拼进模型名解决。
+    /// 改回内置模板时哈希为空串，自动落回原来的键，之前的缓存照样能用。
     /// </summary>
-    private string BuildTranslator(out ITranslator? translator)
+    private TranslationStamp BuildTranslator(out ITranslator? translator)
     {
         translator = null;
+        var language = _settings.TargetLanguage;
+        var prompt = _settings.SystemPrompt;
 
         if (_settings.Engine.Service() is { } service)
         {
@@ -1445,12 +1437,12 @@ public sealed partial class LyricsOverlayController : IDisposable
             if (missing is not null)
             {
                 StatusChanged?.Invoke(missing);
-                return string.Empty;
+                return TranslationStamp.None;
             }
 
             translator = service.CreateTranslator(
-                key, model, address, _settings.TargetLanguage, systemPrompt: _settings.SystemPrompt);
-            return translator.Name;
+                key, model, address, language, systemPrompt: prompt);
+            return StampOf(translator);
         }
 
         var ollamaModel = _ollama.For(_settings.OllamaBaseUrl, _settings.OllamaModel);
@@ -1460,13 +1452,16 @@ public sealed partial class LyricsOverlayController : IDisposable
             // 原来就停在这里直到重启。
             if (Environment.TickCount64 - _ollamaResolvedAtMs > OllamaRetryMs) _ = ResolveOllamaModelAsync();
             StatusChanged?.Invoke("未找到可用的 Ollama 模型");
-            return string.Empty;
+            return TranslationStamp.None;
         }
 
         translator = new OllamaTranslator(
-            _settings.OllamaBaseUrl, ollamaModel, _settings.TargetLanguage,
-            systemPrompt: _settings.SystemPrompt);
-        return translator.Name;
+            _settings.OllamaBaseUrl, ollamaModel, language,
+            systemPrompt: prompt);
+        return StampOf(translator);
+
+        TranslationStamp StampOf(ITranslator backend) =>
+            new(backend.Name, backend.Model + Prompts.TemplateTag(prompt), language);
     }
 
     public void Dispose()

@@ -136,6 +136,11 @@ public abstract class StreamingTranslator : ITranslator
         {
             return new GenerationProbe(GenerationProbeOutcome.NoGeneration, null, started.ElapsedMilliseconds);
         }
+        catch (BackendEmptyReplyException ex)
+        {
+            return new GenerationProbe(
+                GenerationProbeOutcome.Rejected, null, started.ElapsedMilliseconds, ex.Message);
+        }
     }
 
     /// <summary>
@@ -170,6 +175,7 @@ public abstract class StreamingTranslator : ITranslator
                 if (data.Span.SequenceEqual("[DONE]")) break;
 
                 using var chunk = JsonDocument.Parse(data);
+                if (chunk.RootElement.ValueKind != JsonValueKind.Object) continue;   // 往里取字段会抛，看不懂就跳过
                 ThrowIfError(chunk.RootElement);
 
                 var progress = Read(chunk.RootElement, state);
@@ -209,6 +215,15 @@ public abstract class StreamingTranslator : ITranslator
 
         // 拒绝翻译不是网络问题，换哪一批再发都一样：当后端失败报上去，而不是留一首空译文让人以为没生效。
         if (state.Refused) throw new BackendRefusedException($"{Service.Name} 的 {Model} 拒绝翻译这首歌，换个模型试试");
+
+        // 回了 200、正常结束，流里却没有一段是在生成。自建服务不支持流式时就是这样：整段 JSON 一次性回来，
+        // 没有一行 data:；地址填成了别的网页也是。原来当成「回了一份空译文」，记「完成，0 行」、存进缓存，
+        // 「测试连接」还报正常。重试同一个请求不会变，所以算后端失败，不再接着发。
+        if (last == StreamProgress.None)
+        {
+            throw new BackendEmptyReplyException(
+                $"{Service.Name} 有回应，但里面没有生成的内容（地址可能不对，或者这个服务不支持流式返回）");
+        }
 
         return state;
     }
@@ -347,6 +362,9 @@ public sealed class BackendStalledException(string message) : TimeoutException(m
 /// </summary>
 public sealed class BackendDisconnectedException(string message, Exception inner) : HttpRequestException(message, inner);
 
+/// <summary>回了 200，流里却一段生成的内容都没有。多半是地址不对，或者对方不支持流式。</summary>
+public sealed class BackendEmptyReplyException(string message) : InvalidOperationException(message);
+
 /// <summary>模型看了歌词之后拒绝翻译（安全分类器、内容过滤）。</summary>
 public sealed class BackendRefusedException(string message) : InvalidOperationException(message);
 
@@ -385,7 +403,7 @@ public sealed class BackendRejectedException(string message, HttpStatusCode? sta
 
             if (root.TryGetProperty("error", out var error))
             {
-                if (error.ValueKind == JsonValueKind.String) return Shorten(error.GetString());
+                if (error.ValueKind == JsonValueKind.String) return Shorten(JsonFields.Text(error));
                 if (error.ValueKind == JsonValueKind.Object) root = error;
             }
 
@@ -393,7 +411,7 @@ public sealed class BackendRejectedException(string message, HttpStatusCode? sta
             {
                 if (root.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String)
                 {
-                    return Shorten(value.GetString());
+                    return Shorten(JsonFields.Text(value));
                 }
             }
         }
@@ -405,9 +423,9 @@ public sealed class BackendRejectedException(string message, HttpStatusCode? sta
         return string.Empty;
     }
 
-    private static string Shorten(string? text)
+    private static string Shorten(string text)
     {
-        var line = (text ?? string.Empty).ReplaceLineEndings(" ").Trim();
+        var line = JsonFields.DropLoneSurrogates(text).ReplaceLineEndings(" ").Trim();
         return line.Length > 200 ? line[..200] + "…" : line;
     }
 }
@@ -417,7 +435,10 @@ public enum GenerationProbeOutcome
     /// <summary>首字在时限内到了。</summary>
     Generated,
 
-    /// <summary>回了 HTTP 错误（Key 错、欠费、限流…），<see cref="GenerationProbe.StatusCode"/> 是几。</summary>
+    /// <summary>
+    /// 回了 HTTP 错误（Key 错、欠费、限流…），<see cref="GenerationProbe.StatusCode"/> 是几；
+    /// 或者回了 200 却没有生成的内容，那时没有状态码，看 <see cref="GenerationProbe.Reason"/>。
+    /// </summary>
     Rejected,
 
     /// <summary>接受了请求，但时限内一个字都没生成。</summary>

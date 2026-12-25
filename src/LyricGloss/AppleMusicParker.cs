@@ -27,6 +27,9 @@ internal enum ParkOutcome
 
     /// <summary>投递挪窗口失败。最小化那一路常规位置已经改到屏幕边上，标志留着；普通那一路撤销了标志。</summary>
     MoveFailed,
+
+    /// <summary>原位没能落盘（配置文件写不进去、或者还没读出来）：一下都没动窗口。</summary>
+    NotPersisted,
 }
 
 /// <summary>还原的结果。</summary>
@@ -92,9 +95,23 @@ internal sealed class AppleMusicParker
     /// </summary>
     public long LastParkedMs { get; private set; } = long.MinValue / 2;
 
+    /// <summary>
+    /// 托管那一路因为原位落不了盘而没接管。手动藏的由 <see cref="Park"/> 的返回值说；托管是用户点了最小化引起的，
+    /// 没有返回值可看，不说的话就是「托管开着却不管用」。
+    /// </summary>
+    public event Action? TakeOverNotPersisted;
+
     /// <summary>用户点了「藏起来」（托盘那一项 / 歌词条上的眼睛）。</summary>
     public ParkOutcome Park()
     {
+        // 排在最前：盘上那份配置还没读进来的话，里面可能正写着「藏着、原位在哪」（上次被强杀）。
+        // 先试着读回来，下面看的才是真的状态；读不回来就落不了盘，不许动窗口。
+        if (!_settings.TryRecover())
+        {
+            Log.Write("[假关闭] 设置文件还读不出来，原位没处存，这次不藏");
+            return ParkOutcome.NotPersisted;
+        }
+
         if (_settings.AppleMusicHidden) return ParkOutcome.AlreadyHidden;
 
         var hwnd = _desktop.FindMainWindow();
@@ -145,7 +162,7 @@ internal sealed class AppleMusicParker
         // 而且矩形与标志**必须一起写**：AppSettings.Normalize 里"矩形为 null 就把标志
         // 一起作废"，只写标志的话下次启动它就被抹掉，托盘那个还原入口第一行就 return，
         // 用户再也拿不回窗口 —— 这正是这套代码声明为"最不能接受"的那种失败。
-        PersistHidden(remembered);
+        if (!PersistHidden(remembered, "[假关闭]")) return ParkOutcome.NotPersisted;
 
         if (WindowParking.LooksParked(original, virtualLeft))
         {
@@ -192,7 +209,19 @@ internal sealed class AppleMusicParker
             return false;
         }
 
-        return ParkIconic(hwnd, minWidth, minHeight, "[托管]") == ParkOutcome.ParkedFromMinimized;
+        // 理由同 Park 第一行。读回来之后发现盘上写着「藏着」：原位已经有了，不能拿现在的位置盖掉它。
+        if (!_settings.TryRecover())
+        {
+            Log.WriteDeduped("[托管]", "设置文件还读不出来，原位没处存，不接管");
+            TakeOverNotPersisted?.Invoke();
+            return false;
+        }
+
+        if (_settings.AppleMusicHidden) return false;
+
+        var outcome = ParkIconic(hwnd, minWidth, minHeight, "[托管]");
+        if (outcome == ParkOutcome.NotPersisted) TakeOverNotPersisted?.Invoke();
+        return outcome == ParkOutcome.ParkedFromMinimized;
     }
 
     /// <summary>最小化着的窗口藏到屏幕外。调之前已经问过 IsHung（SetWindowPlacement 是同步的）。</summary>
@@ -211,8 +240,8 @@ internal sealed class AppleMusicParker
         var virtualLeft = _desktop.VirtualLeft;
         var remembered = WindowParking.OriginToRemember(normal, virtualLeft, FallbackOrigin(normal));
 
-        // **先落盘再动窗口**，与 Park 同一条规矩：矩形与标志一起写。
-        PersistHidden(remembered);
+        // **先落盘再动窗口**，与 Park 同一条规矩：矩形与标志一起写，写不进去就不动。
+        if (!PersistHidden(remembered, tag)) return ParkOutcome.NotPersisted;
 
         var parked = WindowParking.CustodySize(normal, minWidth, minHeight);
         var (x, y) = WindowParking.ParkPosition(virtualLeft, parked);
@@ -281,6 +310,23 @@ internal sealed class AppleMusicParker
         _settings.Save();
         Log.Write($"[假关闭] 已还原到 ({target.Left},{target.Top}) {target.Width}x{target.Height}");
         return RestoreOutcome.Restored;
+    }
+
+    /// <summary>
+    /// 进程马上要没了（别的线程上抛了没人接的异常、收尾卡住了）：只把窗口挪回来，别的什么都不做。
+    ///
+    /// 不写盘、不清标志：出事的那条线程可能正攥着存盘那把锁。标志留着，下次启动照着再还一次 ——
+    /// 窗口已经在原位，再还一次看不出来。可以在任何线程上调。
+    /// </summary>
+    public void Rescue()
+    {
+        if (!_settings.AppleMusicHidden) return;
+
+        var hwnd = _desktop.FindMainWindow();
+        if (hwnd == nint.Zero || _desktop.IsHung(hwnd)) return;
+
+        var saved = ReadSaved();
+        Place(hwnd, WindowParking.EnsureReachable(saved, _desktop.WorkAreas(), Fallback(saved)));
     }
 
     /// <summary>
@@ -354,15 +400,30 @@ internal sealed class AppleMusicParker
             ? _desktop.SetNormalPositionMinimized(hwnd, target)
             : _desktop.MoveAsync(hwnd, target, resize: true);
 
-    private void PersistHidden(ParkedRect remembered)
+    /// <summary>
+    /// 把原位与标志落盘。**返回 false 时调用方一下都不许动窗口**：盘上没有原位，挪走之后程序一崩就再也找不回来。
+    /// 内存里的三个值也退回原样 —— 待还原的那份原位还得留着用。
+    ///
+    /// 还原那几处（清标志、记待还原）存不进去不用拦：盘上仍写着「藏着、原位在哪」，下次启动会照着再还一次，是安全的一侧。
+    /// </summary>
+    private bool PersistHidden(ParkedRect remembered, string tag)
     {
+        var (rect, hidden, pending) = (_settings.AppleMusicRect, _settings.AppleMusicHidden, _settings.AppleMusicRestorePending);
+
         _settings.AppleMusicRect = [remembered.Left, remembered.Top, remembered.Width, remembered.Height];
         _settings.AppleMusicHidden = true;
 
         // 这一次的原位覆盖了待还原那一份（FallbackOrigin 已经把那一份用上了）。
         _settings.AppleMusicRestorePending = false;
-        _settings.Save();
+        if (!_settings.Save())
+        {
+            (_settings.AppleMusicRect, _settings.AppleMusicHidden, _settings.AppleMusicRestorePending) = (rect, hidden, pending);
+            Log.Write($"{tag} 原位没能存进设置文件，这次不藏");
+            return false;
+        }
+
         LastParkedMs = _clock();
+        return true;
     }
 
     private void MarkPending()

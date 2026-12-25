@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http;
+using System.Net.Sockets;
 using System.Text.Json.Nodes;
 
 namespace LyricGloss.Core.Translation;
@@ -128,11 +129,40 @@ public sealed record OnlineService
         return true;
     }
 
-    private static bool IsLocal(string hostAndPath) =>
-        hostAndPath.StartsWith("localhost", StringComparison.OrdinalIgnoreCase)
-        || hostAndPath.StartsWith("127.", StringComparison.Ordinal)
-        || hostAndPath.StartsWith("192.168.", StringComparison.Ordinal)
-        || hostAndPath.StartsWith("10.", StringComparison.Ordinal);
+    /// <summary>
+    /// 协议 + 主机 + 端口：一个 Key 是给哪台主机用的，按它认。协议也算在里面 ——
+    /// 同一个域名从 https 改成 http，Key 就变成明文发了。不是网址返回 null。
+    /// </summary>
+    public static string? HostOf(string? text) =>
+        TryNormalizeAddress(text, out var address) ? new Uri(address).GetLeftPart(UriPartial.Authority) : null;
+
+    /// <summary>
+    /// 没写协议的地址是不是指着本机或局域网。按**主机**认，不按字符串开头认：
+    /// 原来 <c>10.example.com</c>、<c>localhost.foo.com</c> 这种公网域名会被当成本机补上 http，
+    /// Key 和歌词就明文出去了。
+    /// </summary>
+    private static bool IsLocal(string hostAndPath)
+    {
+        if (!Uri.TryCreate("http://" + hostAndPath, UriKind.Absolute, out var uri)) return false;
+
+        var host = uri.IdnHost.TrimEnd('.');
+        if (host.Equals("localhost", StringComparison.OrdinalIgnoreCase)
+            || host.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        if (!IPAddress.TryParse(host, out var ip)) return false;
+        if (ip.IsIPv4MappedToIPv6) ip = ip.MapToIPv4();
+        if (IPAddress.IsLoopback(ip)) return true;                                          // 127/8、::1
+        if (ip.AddressFamily == AddressFamily.InterNetworkV6) return ip.IsIPv6UniqueLocal || ip.IsIPv6LinkLocal;   // fc00::/7、fe80::/10
+
+        var bytes = ip.GetAddressBytes();
+        return bytes[0] == 10
+               || (bytes[0] == 172 && bytes[1] is >= 16 and <= 31)
+               || (bytes[0] == 192 && bytes[1] == 168)
+               || (bytes[0] == 169 && bytes[1] == 254);
+    }
 }
 
 /// <summary>

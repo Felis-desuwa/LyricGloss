@@ -159,13 +159,17 @@ public static class PanelLocator
         out string how, out string unavailable)
     {
         unavailable = string.Empty;
-        var path = store.Get(kind);
+
+        // 两条路（内置的、学到的）每次只走一条，换不换由 store 定。
+        var path = store.Next(kind, out var other);
         if (path is not null)
         {
+            var route = other ? "沿另一条路径" : "沿路径";
             var panel = Follow(window, path, selectors, out var visited, out var parent, out var notice);
             if (panel is not null)
             {
-                how = $"沿路径 {visited} 个节点";
+                store.Report(kind, other, PanelPathResult.Found);
+                how = $"{route} {visited} 个节点";
                 return panel;
             }
 
@@ -173,15 +177,19 @@ public static class PanelLocator
             unavailable = ReadNotice(notice);
             if (unavailable.Length > 0)
             {
-                how = $"沿路径 {visited} 个节点，Apple Music 显示没有歌词";
+                store.Report(kind, other, PanelPathResult.NoLyrics);
+                how = $"{route} {visited} 个节点，Apple Music 显示没有歌词";
                 return null;
             }
+
+            store.Report(kind, other, parent is null ? PanelPathResult.Broken : PanelPathResult.NoPanel);
 
             // 一路都对上了，只差最后一层：面板的父节点（主窗口里是 PaneRoot）还在，
             // 但面板不是它的直接子节点。可能是 Apple Music 在中间多包了一层，
             // 也可能只是歌词页没开。只在这个父节点下面找 —— 那是侧边栏自己那一小片，
             // 不会碰到曲库。找到了就把新路径记下来。
-            if (parent is not null)
+            // 换着看另一条的那一次不补找：那条路多半是过时的，它的「父节点」是什么说不准。
+            if (parent is not null && !other)
             {
                 // 只往下看两层：够覆盖「中间多包了一层」，又碰不到待播清单的内容。
                 panel = SearchBounded(parent, selectors, maxDepth: 2);
@@ -189,12 +197,12 @@ public static class PanelLocator
                 {
                     var recorded = Record(window, panel);
                     if (recorded is not null) store.Put(kind, recorded);
-                    how = $"沿路径 {visited} 个节点，父节点下补找";
+                    how = $"{route} {visited} 个节点，父节点下补找";
                     return panel;
                 }
             }
 
-            how = $"沿路径 {visited} 个节点，没有";
+            how = $"{route} {visited} 个节点，没有";
             return null;
         }
 
@@ -456,40 +464,103 @@ public static class PanelLocator
     }
 }
 
+/// <summary>沿一条路径走下来的结果。</summary>
+public enum PanelPathResult
+{
+    /// <summary>找到了面板。</summary>
+    Found,
+
+    /// <summary>走到了面板那一层，Apple Music 在那里写着「此歌曲的歌词不可用」：路是对的，只是这首没词。</summary>
+    NoLyrics,
+
+    /// <summary>走到了面板的父节点，面板不在。多半是歌词页没开，也可能是面板搬了家 —— 分不出来。</summary>
+    NoPanel,
+
+    /// <summary>半路就断了，连父节点都没走到。多半是 Apple Music 改了结构，也可能是它刚启动、界面还没建好。</summary>
+    Broken,
+}
+
 /// <summary>
 /// 按宿主类型（主窗口 / 迷你播放器）存路径。落盘在 <c>%LOCALAPPDATA%\LyricGloss\panel-paths.json</c>。
 ///
 /// 必须落盘：最危险的时刻是「刚启动、歌词页还没开」，那时候内存里什么都没有。
 /// 读写失败一律静默退回内置默认值 —— 这是个缓存，坏了不能影响启动。
+///
+/// <para>
+/// 每种宿主最多两条：程序内置的、这台机器上学到的。**内置的从不写进文件** —— 原来写了，于是用户只要用过一次迷你播放器，
+/// 主窗口当时那条内置路径就固化在盘上，之后发新版改了内置路径也永远轮不到（盘上的压着它）。
+/// </para>
+///
+/// <para>
+/// 先走哪条：学到的那条记着「当时的内置路径是哪一条」。内置没变过 = 它就是在内置不好使的时候学的，先走它；
+/// 内置更新过（或者是旧格式的文件，说不清）= 先走新的内置。走错了能自己换：见 <see cref="Next"/>。
+/// </para>
+///
+/// <para>
+/// **每次找只走一条，不会两条都走一遍**：找一次对 Apple Music 的 UIA 调用不比原来多。
+/// 换着看另一条的那一次更少 —— 只沿路径走，不在父节点下补找（见 <see cref="PanelLocator.Find"/>）。
+/// </para>
 /// </summary>
 public sealed class PanelPathStore
 {
+    /// <summary>走得到父节点、面板不在时，隔几次看一眼另一条。</summary>
+    private const int GlanceEvery = 4;
+
+    private const int FileVersion = 2;
+
+    private sealed class Entry
+    {
+        public IReadOnlyList<PanelPathStep>? BuiltIn;
+        public IReadOnlyList<PanelPathStep>? Learned;
+
+        /// <summary>学到（或上次用学到的那条找到面板）时内置路径的指纹。空 = 不知道，先走内置的。</summary>
+        public string Under = string.Empty;
+
+        public bool UseLearned;
+
+        /// <summary>现在这条在这次运行里走通过。</summary>
+        public bool Proven;
+
+        /// <summary>
+        /// 现在这条在**这一次打开的 Apple Music** 里走通过。它重开过之后可能已经是新版本，
+        /// 旧路径的父节点还在、面板搬了家的话，每次都是「走得到、面板不在」，和歌词页关着一模一样。
+        /// 与 <see cref="Proven"/> 分开记：那个还管着「刚断、另一条到得了父节点就换过去」，重开时界面没建好的那一两次不该触发它。
+        /// </summary>
+        public bool FoundSinceRestart;
+
+        /// <summary>现在这条上一次走的时候，连父节点都没走到。</summary>
+        public bool CurrentFailed;
+
+        /// <summary>下一次该看另一条：现在这条刚断过，还没去看。</summary>
+        public bool GlanceNext;
+
+        /// <summary>离上一次看另一条过了几次。</summary>
+        public int SinceGlance;
+
+        public IReadOnlyList<PanelPathStep>? Current => UseLearned ? Learned : BuiltIn;
+
+        public IReadOnlyList<PanelPathStep>? Other => UseLearned ? BuiltIn : Learned;
+
+        public string BuiltInMark => BuiltIn is null ? string.Empty : Mark(BuiltIn);
+    }
+
     private readonly string _path;
     private readonly object _gate = new();
-    private readonly Dictionary<HostKind, IReadOnlyList<PanelPathStep>> _paths;
+    private readonly Dictionary<HostKind, Entry> _entries = [];
 
     public PanelPathStore(string path, IReadOnlyDictionary<HostKind, IReadOnlyList<PanelPathStep>> defaults)
     {
         _path = path;
-        _paths = new Dictionary<HostKind, IReadOnlyList<PanelPathStep>>(defaults);
-
-        try
+        foreach (var kind in Enum.GetValues<HostKind>())
         {
-            if (File.Exists(path))
-            {
-                var loaded = JsonSerializer.Deserialize<Dictionary<HostKind, PanelPathStep[]>>(File.ReadAllText(path));
-                if (loaded is not null)
-                {
-                    foreach (var (kind, steps) in loaded)
-                    {
-                        if (steps is { Length: > 0 }) _paths[kind] = steps;
-                    }
-                }
-            }
+            _entries[kind] = new Entry { BuiltIn = defaults.TryGetValue(kind, out var steps) ? steps : null };
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+
+        Load();
+
+        foreach (var entry in _entries.Values)
         {
-            // 用默认值。
+            entry.UseLearned = entry.Learned is not null && (entry.BuiltIn is null || entry.Under == entry.BuiltInMark);
         }
     }
 
@@ -504,39 +575,192 @@ public sealed class PanelPathStore
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "LyricGloss", "panel-paths.json");
 
+    /// <summary>现在用的那条。一条都没有是 null（迷你播放器还没学到）。</summary>
     public IReadOnlyList<PanelPathStep>? Get(HostKind kind)
+    {
+        lock (_gate) return _entries[kind].Current;
+    }
+
+    /// <summary>
+    /// 这一次走哪条。走完用 <see cref="Report"/> 告诉它结果。平时就是现在用的那条，两种情形换着看一眼另一条：
+    /// 上一次连父节点都没走到；或者走得到、面板一直不在，而 Apple Music 这次打开之后它还从没走通过。
+    /// 走通过的那条只是面板不在时不换：那就是歌词页关着，拿一次去看另一条，刚打开歌词页时就晚几秒接上。
+    /// </summary>
+    /// <param name="other">这次看的是另一条。</param>
+    public IReadOnlyList<PanelPathStep>? Next(HostKind kind, out bool other)
     {
         lock (_gate)
         {
-            return _paths.TryGetValue(kind, out var steps) ? steps : null;
+            var entry = _entries[kind];
+            other = entry.Other is not null
+                    && (entry.GlanceNext || (!entry.FoundSinceRestart && entry.SinceGlance >= GlanceEvery - 1));
+            entry.SinceGlance = other ? 0 : entry.SinceGlance + 1;
+
+            // 另一条看过之后先回到现在这条，下一次再说。
+            if (other) entry.GlanceNext = false;
+            return other ? entry.Other : entry.Current;
         }
     }
 
-    /// <summary>记下一条新路径。和已有的一样就什么都不做，免得每次找到面板都写一次盘。</summary>
+    /// <summary>
+    /// Apple Music 换了一个进程（重开、更新之后重开）。更新必然换进程，所以按进程认就够；
+    /// 不按窗口认 —— 主窗口与迷你播放器来回切时窗口也会重新认一遍，白白多看几次另一条。
+    /// </summary>
+    public void OnAppleMusicRestarted()
+    {
+        lock (_gate)
+        {
+            foreach (var entry in _entries.Values) entry.FoundSinceRestart = false;
+        }
+    }
+
+    /// <summary>走完了。另一条走通了（或者现在这条连父节点都到不了、它到得了）就换过去。</summary>
+    public void Report(HostKind kind, bool other, PanelPathResult result)
+    {
+        byte[]? file = null;
+        lock (_gate)
+        {
+            var entry = _entries[kind];
+            var good = result is PanelPathResult.Found or PanelPathResult.NoLyrics;
+
+            if (!other)
+            {
+                entry.GlanceNext = result == PanelPathResult.Broken;
+                entry.CurrentFailed = entry.GlanceNext;
+            }
+            else if (good || (result == PanelPathResult.NoPanel && entry.CurrentFailed && !entry.Proven))
+            {
+                entry.UseLearned = !entry.UseLearned;
+                entry.Proven = false;
+                entry.FoundSinceRestart = false;
+                entry.CurrentFailed = false;
+                Log.Write($"[仲裁] {kind} 歌词面板换成{(entry.UseLearned ? "这台机器上学到的" : "内置的")}那条路径");
+            }
+            else
+            {
+                return;
+            }
+
+            if (good) entry.Proven = entry.FoundSinceRestart = true;
+
+            // 真的找到了面板才落盘：下次启动从这条开始。
+            if (result == PanelPathResult.Found && entry.Learned is not null)
+            {
+                var under = entry.UseLearned ? entry.BuiltInMark : string.Empty;
+                if (entry.BuiltIn is not null && entry.Under != under)
+                {
+                    entry.Under = under;
+                    file = Serialize();
+                }
+            }
+        }
+
+        if (file is not null) Write(file);
+    }
+
+    /// <summary>记下一条新路径，之后先走它。和现在用的一样就什么都不做，免得每次找到面板都写一次盘。</summary>
     public void Put(HostKind kind, IReadOnlyList<PanelPathStep> steps)
     {
         if (steps.Count == 0) return;
 
-        Dictionary<HostKind, IReadOnlyList<PanelPathStep>> snapshot;
+        byte[] file;
         lock (_gate)
         {
-            if (_paths.TryGetValue(kind, out var existing) && existing.SequenceEqual(steps)) return;
-            _paths[kind] = steps;
-            snapshot = new Dictionary<HostKind, IReadOnlyList<PanelPathStep>>(_paths);
+            var entry = _entries[kind];
+            if (entry.Current is { } current && current.SequenceEqual(steps)) return;
+
+            entry.Proven = entry.FoundSinceRestart = true;
+            entry.GlanceNext = false;
+            entry.CurrentFailed = false;
+            entry.UseLearned = entry.BuiltIn is null || !entry.BuiltIn.SequenceEqual(steps);
+            if (entry.UseLearned) entry.Learned = steps;
+            entry.Under = entry.UseLearned ? entry.BuiltInMark : string.Empty;
+            file = Serialize();
         }
 
         Log.Write($"[仲裁] 记下 {kind} 歌词面板路径，深度 {steps.Count}");
+        Write(file);
+    }
 
+    // ==================== 文件 ====================
+
+    /// <summary>
+    /// <c>{"version":2,"learned":{"MiniPlayer":{"under":"…","steps":[…]}}}</c>。
+    /// 旧格式没有 version，顶层直接是宿主名 → 步骤，主窗口那条多半是当时的内置路径，所以读成「不知道是在哪条内置下学的」。
+    /// </summary>
+    private void Load()
+    {
         try
         {
-            Directory.CreateDirectory(System.IO.Path.GetDirectoryName(_path)!);
-            File.WriteAllText(_path, JsonSerializer.Serialize(
-                snapshot.ToDictionary(p => p.Key, p => p.Value.ToArray()),
-                new JsonSerializerOptions { WriteIndented = true }));
+            if (!File.Exists(_path)) return;
+
+            using var document = JsonDocument.Parse(File.ReadAllBytes(_path));
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object) return;
+
+            var legacy = !root.TryGetProperty("version", out _);
+            var learned = root;
+            if (!legacy && (!root.TryGetProperty("learned", out learned) || learned.ValueKind != JsonValueKind.Object)) return;
+
+            foreach (var property in learned.EnumerateObject())
+            {
+                if (!Enum.TryParse<HostKind>(property.Name, out var kind) || !_entries.TryGetValue(kind, out var entry)) continue;
+
+                var steps = property.Value;
+                var under = string.Empty;
+                if (!legacy)
+                {
+                    if (property.Value.ValueKind != JsonValueKind.Object || !property.Value.TryGetProperty("steps", out steps)) continue;
+                    if (property.Value.TryGetProperty("under", out var mark) && mark.ValueKind == JsonValueKind.String)
+                        under = mark.GetString() ?? string.Empty;
+                }
+
+                if (ReadSteps(steps) is not { } read || (entry.BuiltIn?.SequenceEqual(read) ?? false)) continue;
+                entry.Learned = read;
+                entry.Under = under;
+            }
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (AtomicFile.IsFileFailure(ex) || ex is JsonException or InvalidOperationException)
         {
-            // 下次启动再从默认值开始，不致命。
+            // 用默认值。
         }
     }
+
+    /// <summary>一条不对只丢这一条。缺了哪一样、是 null、长得离谱，都算不对。</summary>
+    private static PanelPathStep[]? ReadSteps(JsonElement value)
+    {
+        try
+        {
+            var steps = value.Deserialize<PanelPathStep?[]>();
+            return steps is { Length: > 0 and <= PanelLocator.MaxDepth }
+                   && steps.All(s => s is { ClassName: not null, AutomationId: not null })
+                ? steps!
+                : null;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    private byte[] Serialize() => JsonSerializer.SerializeToUtf8Bytes(
+        new
+        {
+            version = FileVersion,
+            learned = _entries.Where(e => e.Value.Learned is not null).ToDictionary(
+                e => e.Key.ToString(),
+                e => new { under = e.Value.Under, steps = e.Value.Learned!.ToArray() }),
+        },
+        new JsonSerializerOptions { WriteIndented = true });
+
+    /// <summary>写不进去就算了，下次启动从内置的开始。不重试：这里在采集线程上。</summary>
+    private void Write(byte[] file)
+    {
+        if (!AtomicFile.TryWrite(_path, file, out var error, retryDelaysMs: []))
+            Log.WriteDeduped("[仲裁]", $"歌词面板路径没存上：{AtomicFile.Describe(error)}");
+    }
+
+    private static string Mark(IReadOnlyList<PanelPathStep> steps) => Convert.ToHexString(
+        System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(
+            string.Join('\n', steps.Select(s => $"{s.ControlTypeId}|{s.ClassName}|{s.AutomationId}")))))[..16];
 }

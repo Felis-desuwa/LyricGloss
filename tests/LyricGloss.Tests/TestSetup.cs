@@ -48,5 +48,8 @@ internal static class TestSetup
 
         // 「翻译」页一打开就会向服务商要模型列表。测试不联网：默认给一个失败，要看列表的测试自己换。
         LyricGloss.SettingsWindow.FetchModels = NoModels;
+
+        // 清完缓存会刷新左栏的状态卡，那要走 UIA 去找 Apple Music —— 测试不许碰用户正开着的那个窗口。
+        LyricGloss.SettingsWindow.ProbeStatus = () => Task.FromResult((false, -1));
     }
 }

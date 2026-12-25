@@ -124,12 +124,18 @@ public sealed class OllamaTranslator : ITranslator, IDisposable
             .ConfigureAwait(false);
         response.EnsureSuccessStatusCode();
 
-        var result = await response.Content.ReadFromJsonAsync<ChatResponse>(cancellationToken)
-            .ConfigureAwait(false);
+        // 逐个字段取，不整份反序列化成类：类型写得不一样（计数写成字符串、小数）时反序列化会整份抛掉，
+        // 译文跟着没了。外面套着 Ollama 接口的兼容服务不少，不能指望它们写得和 Ollama 一字不差。
+        using var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+        using var document = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken).ConfigureAwait(false);
+        var root = document.RootElement;
 
-        // 老版本 Ollama 不返回这两个计数，字段就是 null；那时按 0 记，不做估算。
-        var usage = new TokenUsage(result?.PromptEvalCount ?? 0, result?.EvalCount ?? 0);
-        return new TranslationBatchResult(JsonLineParser.Parse(result?.Message?.Content), usage);
+        // 用量平铺在响应根上，没有 usage 子对象。老版本不返回这两个计数，那时按 0 记，不做估算。
+        var usage = new TokenUsage(JsonFields.Count(root, "prompt_eval_count"), JsonFields.Count(root, "eval_count"));
+        var content = root.ValueKind == JsonValueKind.Object && root.TryGetProperty("message", out var message)
+            ? JsonFields.Text(message, "content")
+            : string.Empty;
+        return new TranslationBatchResult(JsonLineParser.Parse(content), usage);
     }
 
     public void Dispose() => _http.Dispose();
@@ -155,17 +161,6 @@ public sealed class OllamaTranslator : ITranslator, IDisposable
     {
         [JsonPropertyName("role")] public string Role { get; set; } = string.Empty;
         [JsonPropertyName("content")] public string Content { get; set; } = string.Empty;
-    }
-
-    private sealed class ChatResponse
-    {
-        [JsonPropertyName("message")] public ChatMessage? Message { get; set; }
-
-        /// <summary>输入 token 数。Ollama 把用量平铺在响应根上，没有 usage 子对象。</summary>
-        [JsonPropertyName("prompt_eval_count")] public long? PromptEvalCount { get; set; }
-
-        /// <summary>输出 token 数。</summary>
-        [JsonPropertyName("eval_count")] public long? EvalCount { get; set; }
     }
 
     private sealed class TagsResponse

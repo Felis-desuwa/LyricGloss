@@ -140,7 +140,57 @@ public sealed class SmtcWatcher : IDisposable
     private static readonly TimeSpan ArtworkRetryDelay = TimeSpan.FromMilliseconds(700);
 
     private GlobalSystemMediaTransportControlsSessionManager? _manager;
+
+    /// <summary>
+    /// 挂着的那个会话。会话列表一变就可能被别的线程换掉、清空，**用之前先抄到局部变量里**，
+    /// 判完空再读一次字段，读到的可能已经是 null。
+    /// </summary>
     private GlobalSystemMediaTransportControlsSession? _session;
+
+    /// <summary>
+    /// 换会话（挂上、摘掉、订阅）的锁。里面不发任何事件、不读会话 —— 订阅方会转到界面线程，
+    /// 而界面线程可能正在 <see cref="Dispose"/> 里等这把锁。
+    /// </summary>
+    private readonly object _attachLock = new();
+
+    /// <summary>第几次去看会话列表；已经按第几次的结果换过。两条回调线程同时走到时，后看的那次说了算。</summary>
+    private long _attachIssued;
+    private long _attachApplied;
+
+    /// <summary>上一次挂会话半路出错了：没有下一次列表变化的话没人会再试，由每秒的轮询补。</summary>
+    private volatile bool _attachFailed;
+
+    /// <summary>曲目与封面的读取回来得乱时，哪些还算数。</summary>
+    private readonly MediaReadOrder _reads = new();
+
+    /// <summary>发布曲目要成对：判「这次读取还算不算数」与换掉 <see cref="CurrentTrack"/> 之间不能插进另一次。</summary>
+    private readonly object _trackLock = new();
+
+    private readonly Func<Task<GlobalSystemMediaTransportControlsSessionManager>> _requestManager;
+    private readonly StartupRetry _startup;
+
+    /// <summary>还没回来的那次请求。一次等不到就接着等它，不再另发一个 —— 系统服务卡住时会越压越多。</summary>
+    private Task<GlobalSystemMediaTransportControlsSessionManager>? _pendingManager;
+
+    /// <summary>一次最多等多久。比调用方给启动留的 5 秒短：由这里说清楚没连上影响什么、之后会再试。</summary>
+    internal static readonly TimeSpan DefaultAttemptTimeout = TimeSpan.FromSeconds(4);
+
+    /// <summary>测试里换掉，不用真的等 4 秒。</summary>
+    internal TimeSpan AttemptTimeout { get; set; } = DefaultAttemptTimeout;
+
+    public SmtcWatcher() : this(
+        () => GlobalSystemMediaTransportControlsSessionManager.RequestAsync().AsTask(), Task.Delay)
+    {
+    }
+
+    /// <summary>测试用：换掉「向系统要会话管理器」与「等一会儿」。</summary>
+    internal SmtcWatcher(
+        Func<Task<GlobalSystemMediaTransportControlsSessionManager>> requestManager, Func<TimeSpan, CancellationToken, Task> delay)
+    {
+        _requestManager = requestManager;
+        _startup = new StartupRetry(
+            TryStartAsync, (wait, stop) => WaitForRetryAsync(delay, wait, stop), OnStartFailed, OnStartRecovered);
+    }
 
     /// <summary>
     /// 位置、时长、跳转判定、换歌那一瞬的「还是上一首的时间轴」—— 全在这一份里，见 <see cref="SmtcTimelineState"/>。
@@ -151,7 +201,7 @@ public sealed class SmtcWatcher : IDisposable
     private double _lastPlaybackRate = 1.0;
     private long _artworkHash;
     private int _artworkRetries;
-    private bool _disposed;
+    private volatile bool _disposed;
 
     /// <summary>切换到不同曲目时触发。</summary>
     public event Action<TrackInfo>? TrackChanged;
@@ -239,19 +289,92 @@ public sealed class SmtcWatcher : IDisposable
             _lastPlaybackRate > 0 ? _lastPlaybackRate : 1.0, duration));
     }
 
-    public async Task StartAsync()
-    {
-        _manager = await GlobalSystemMediaTransportControlsSessionManager.RequestAsync();
-        _manager.SessionsChanged += OnSessionsChanged;
-        AttachAppleMusicSession();
+    /// <summary>
+    /// 开始监听。第一次有结果（连上了，或者没连上）就返回，**不抛**：没连上的话在后台按退避接着试，
+    /// 直到连上或 <see cref="Dispose"/>。
+    ///
+    /// 原来只试一次：登录后马上自启时系统的媒体服务可能还没起来，那一次失败之后，这次运行里就一直没有
+    /// 歌名、封面、播放状态 —— 歌词条、频谱、Discord 全都不动，重开程序才好。
+    /// </summary>
+    public Task StartAsync() => _startup.StartAsync();
 
-        _playbackPoll ??= new System.Threading.Timer(_ => Poll(), null, PlaybackPollInterval, PlaybackPollInterval);
+    private async Task TryStartAsync(CancellationToken stop)
+    {
+        var request = _pendingManager ??= _requestManager();
+        GlobalSystemMediaTransportControlsSessionManager manager;
+        try
+        {
+            manager = await request.WaitAsync(AttemptTimeout, stop);
+        }
+        finally
+        {
+            // 只有还没回来的才留着下次接着等；失败了的、拿到了的都用完了。
+            if (request.IsCompleted) _pendingManager = null;
+        }
+
+        try
+        {
+            lock (_attachLock)
+            {
+                if (_disposed) return;
+                _manager = manager;
+                manager.SessionsChanged += OnSessionsChanged;
+            }
+
+            AttachAppleMusicSession();
+        }
+        catch
+        {
+            // 做了一半的全撤掉，下一次从头来：留着的话会重复订阅。
+            lock (_attachLock)
+            {
+                Quietly(() => manager.SessionsChanged -= OnSessionsChanged);
+                DetachSession();
+                _manager = null;
+            }
+
+            throw;
+        }
+
+        lock (_attachLock)
+        {
+            if (_disposed) return;
+            _playbackPoll ??= new System.Threading.Timer(_ => Poll(), null, PlaybackPollInterval, PlaybackPollInterval);
+        }
     }
+
+    /// <summary>
+    /// 两次尝试之间的等待。上一次的请求还挂着的话，它一有结果就不等了 —— 只按固定时长睡的话，
+    /// 系统早就应答了，歌名、封面、播放状态还要空着，最多再等一分钟。
+    /// </summary>
+    private async Task WaitForRetryAsync(
+        Func<TimeSpan, CancellationToken, Task> delay, TimeSpan wait, CancellationToken stop)
+    {
+        using var enough = CancellationTokenSource.CreateLinkedTokenSource(stop);
+        var waiting = delay(wait, enough.Token);
+        await (_pendingManager is { } pending ? Task.WhenAny(waiting, pending) : waiting);
+
+        enough.Cancel();
+        stop.ThrowIfCancellationRequested();
+    }
+
+    private static void OnStartFailed(Exception ex, int failures, TimeSpan wait)
+    {
+        if (failures == 1)
+        {
+            Log.Write($"[SMTC] 没连上系统的播放信息（{ExceptionDigest.Describe(ex)}），接着试。连上之前没有歌名、封面和播放状态，"
+                      + "歌词条关着歌词页时推算不了进度，频谱、歌曲结构、Discord 状态都不动；歌词页开着时译文照常。");
+        }
+
+        Log.WriteDeduped("[SMTC]", $"还没连上系统的播放信息（{ex.GetType().Name}），{wait.TotalSeconds:F0} 秒后再试");
+    }
+
+    private static void OnStartRecovered(int failures) => Log.Write($"[SMTC] 第 {failures + 1} 次连上了系统的播放信息，之后与正常启动一样");
 
     /// <summary>
     /// 每秒一次：读播放状态，再看曲目变没变。
     ///
-    /// **异常一律在这里兜住。** 这是线程池定时器的回调，这个程序没有任何未处理异常的兜底 ——
+    /// **异常一律在这里兜住。** 这是线程池定时器的回调，别的线程上没人接的异常谁也拦不住 ——
     /// 抛出去就是整个程序没了，而 Apple Music 被关掉、会话正在切换时 WinRT 什么异常都可能冒出来。
     /// </summary>
     private void Poll()
@@ -262,6 +385,7 @@ public sealed class SmtcWatcher : IDisposable
 
         try
         {
+            if (_attachFailed) AttachAppleMusicSession();
             PollPlayback("轮询");
             _ = PollTrackAsync();
         }
@@ -353,18 +477,32 @@ public sealed class SmtcWatcher : IDisposable
     }
 
     private void OnSessionsChanged(
-        GlobalSystemMediaTransportControlsSessionManager sender, SessionsChangedEventArgs args) =>
-        AttachAppleMusicSession();
+        GlobalSystemMediaTransportControlsSessionManager sender, SessionsChangedEventArgs args)
+    {
+        try
+        {
+            AttachAppleMusicSession();
+        }
+        catch (Exception ex) when (!UnhandledErrorPolicy.IsFatal(ex))
+        {
+            // 回调线程上没人接。挂到一半出错的由下一次轮询再挂（_attachFailed）。
+            Log.WriteDeduped("[SMTC]", $"换会话时出错：{ExceptionDigest.Describe(ex)}");
+        }
+    }
 
     /// <summary>在所有媒体会话里挑出 Apple Music 的那个；找不到就保持空闲。</summary>
     private void AttachAppleMusicSession()
     {
-        if (_manager is null || _disposed) return;
+        var manager = _manager;
+        if (manager is null || _disposed) return;
+
+        var ticket = Interlocked.Increment(ref _attachIssued);
+        _attachFailed = true;
 
         GlobalSystemMediaTransportControlsSession? target = null;
         var matches = 0;
         var total = 0;
-        foreach (var session in _manager.GetSessions())
+        foreach (var session in manager.GetSessions())
         {
             total++;
             if (!session.SourceAppUserModelId.StartsWith(AppleMusicAumidPrefix, StringComparison.OrdinalIgnoreCase))
@@ -376,19 +514,44 @@ public sealed class SmtcWatcher : IDisposable
             target ??= session;
         }
 
-        // 诊断：会话列表变了（任何一个程序的媒体会话起落都会触发），我们挂在哪一个上。
-        Log.WriteDeduped("[SMTC]", $"会话列表变了：共 {total} 个，Apple Music {matches} 个，" +
-                                   $"{(ReferenceEquals(target, _session) ? "沿用原来那个" : target is null ? "没有" : "换挂新的")}");
+        lock (_attachLock)
+        {
+            // 列表连着变两次时两条回调线程会同时走到这里：先看的那次晚到了就不算。
+            if (_disposed || _manager is null || ticket < _attachApplied) return;
+            _attachApplied = ticket;
 
-        if (ReferenceEquals(target, _session)) return;
+            // 诊断：会话列表变了（任何一个程序的媒体会话起落都会触发），我们挂在哪一个上。
+            Log.WriteDeduped("[SMTC]", $"会话列表变了：共 {total} 个，Apple Music {matches} 个，" +
+                                       $"{(ReferenceEquals(target, _session) ? "沿用原来那个" : target is null ? "没有" : "换挂新的")}");
 
-        DetachSession();
-        _session = target;
-        if (_session is null)
+            _attachFailed = false;
+            if (ReferenceEquals(target, _session)) return;
+
+            DetachSession();
+            _session = target;
+            if (target is not null)
+            {
+                try
+                {
+                    target.MediaPropertiesChanged += OnMediaPropertiesChanged;
+                    target.PlaybackInfoChanged += OnPlaybackInfoChanged;
+                    target.TimelinePropertiesChanged += OnTimelinePropertiesChanged;
+                }
+                catch
+                {
+                    // 订到一半：摘干净。不摘的话下次看到的还是同一个会话，会当成「沿用原来那个」，永远订不全。
+                    DetachSession();
+                    _attachFailed = true;
+                    throw;
+                }
+            }
+        }
+
+        if (target is null)
         {
             // Apple Music 被关掉了。位置会永久冻结在最后一次采样上，
             // 歌词条如果不知道这件事就会一直显示最后一行。
-            UpdateTrack(TrackInfo.Unknown);
+            UpdateTrack(TrackInfo.Unknown, _reads.Begin());
             _timeline.Detach();
             IsPlaying = false;
             PublishClock();
@@ -401,10 +564,6 @@ public sealed class SmtcWatcher : IDisposable
             return;
         }
 
-        _session.MediaPropertiesChanged += OnMediaPropertiesChanged;
-        _session.PlaybackInfoChanged += OnPlaybackInfoChanged;
-        _session.TimelinePropertiesChanged += OnTimelinePropertiesChanged;
-
         // **挂上会话时必须主动读一次播放状态。** PlaybackInfoChanged 只在状态**变化**时才发，
         // 本程序在 Apple Music 已经在放歌时启动的话，这个事件要等用户暂停/继续一次才来，
         // 在那之前 IsPlaying 一直是默认的 false —— 实测 2026-09-12：频谱柱子整首歌不出来
@@ -412,20 +571,36 @@ public sealed class SmtcWatcher : IDisposable
         // 「环回捕获已启动」都没有。有没有歌词都一样，只是发布之后重启恰好每次都踩中。
         //
         // 排在 SamplePosition 之前：外推播放位置要用到 IsPlaying。
-        RefreshPlaybackInfo(_session, "挂上会话");
+        RefreshPlaybackInfo(target, "挂上会话");
 
         _ = RefreshTrackAsync();
         SamplePosition(resetBaseline: true);
     }
 
+    /// <summary>在 <see cref="_attachLock"/> 里调。</summary>
     private void DetachSession()
     {
         lock (_playbackLock) _expectation.Clear();
-        if (_session is null) return;
-        _session.MediaPropertiesChanged -= OnMediaPropertiesChanged;
-        _session.PlaybackInfoChanged -= OnPlaybackInfoChanged;
-        _session.TimelinePropertiesChanged -= OnTimelinePropertiesChanged;
+
+        var session = _session;
         _session = null;
+        if (session is null) return;
+
+        // 会话那一头可能已经没了，退订会抛。各退各的，一个失败不耽误另外两个。
+        Quietly(() => session.MediaPropertiesChanged -= OnMediaPropertiesChanged);
+        Quietly(() => session.PlaybackInfoChanged -= OnPlaybackInfoChanged);
+        Quietly(() => session.TimelinePropertiesChanged -= OnTimelinePropertiesChanged);
+    }
+
+    private static void Quietly(Action detach)
+    {
+        try
+        {
+            detach();
+        }
+        catch (Exception ex) when (IsTransientSmtcFailure(ex))
+        {
+        }
     }
 
     private void OnMediaPropertiesChanged(
@@ -529,11 +704,12 @@ public sealed class SmtcWatcher : IDisposable
     /// </param>
     private void SamplePosition(bool resetBaseline, bool fromTrackChange = false, bool settle = false)
     {
-        if (_session is null) return;
+        var session = _session;
+        if (session is null) return;
 
         try
         {
-            var timeline = _session.GetTimelineProperties();
+            var timeline = session.GetTimelineProperties();
 
             var jumped = _timeline.Apply(
                 timeline.Position, timeline.EndTime - timeline.StartTime, DateTimeOffset.UtcNow,
@@ -643,10 +819,11 @@ public sealed class SmtcWatcher : IDisposable
     /// <summary>当前播放位置，仅用于时间轴学习与 LRC 导出。</summary>
     public TimeSpan GetPosition()
     {
-        if (_session is null) return TimeSpan.Zero;
+        var session = _session;
+        if (session is null) return TimeSpan.Zero;
         try
         {
-            return _session.GetTimelineProperties().Position;
+            return session.GetTimelineProperties().Position;
         }
         catch (Exception ex) when (IsTransientSmtcFailure(ex))
         {
@@ -656,23 +833,24 @@ public sealed class SmtcWatcher : IDisposable
 
     private async Task RefreshTrackAsync()
     {
-        if (_session is null) return;
+        var session = _session;
+        if (session is null) return;
 
         try
         {
-            var properties = await _session.TryGetMediaPropertiesAsync();
+            // 领号要在发起之前：连着换歌时两次读取同时在路上，先发起的可能后回来，
+            // 不挡的话上一首的歌名与封面会盖回来，停到下一次换歌。
+            var read = _reads.Begin();
+            var properties = await session.TryGetMediaPropertiesAsync();
             var track = TrackInfo.FromSmtc(
                 properties.Title, properties.Artist, properties.AlbumTitle);
 
-            // 换歌了就把重试次数还回去。放在 UpdateTrack 之前：那个方法对同一首歌会早退。
-            if (!track.SameTrackAs(CurrentTrack)) _artworkRetries = 0;
-
-            UpdateTrack(track);
+            if (!UpdateTrack(track, read)) return;
 
             // **放在 UpdateTrack 的去重之外。** 同一首歌的封面常常比元数据晚到几百毫秒，
             // MediaPropertiesChanged 会为此再触发一次，而那一次 UpdateTrack 会早退。
             // 封面读取要能跟着那一次跑完，否则表现为"某些歌永远没有封面"。
-            await RefreshArtworkAsync(properties);
+            await RefreshArtworkAsync(properties, track, read);
         }
         catch (Exception ex) when (IsTransientSmtcFailure(ex))
         {
@@ -684,8 +862,10 @@ public sealed class SmtcWatcher : IDisposable
     /// 读专辑封面。实测 Apple Music 1.1540 给的是 1200x1200 的 JPEG，约 300KB
     /// （<c>UiaProbe --smtc</c>，2026-08-30）。
     /// </summary>
+    /// <param name="track">这份属性是哪首的。</param>
+    /// <param name="read">这次读取的号，见 <see cref="MediaReadOrder"/>。</param>
     private async Task RefreshArtworkAsync(
-        GlobalSystemMediaTransportControlsSessionMediaProperties properties)
+        GlobalSystemMediaTransportControlsSessionMediaProperties properties, TrackInfo track, long read)
     {
         byte[]? bytes = null;
 
@@ -711,6 +891,15 @@ public sealed class SmtcWatcher : IDisposable
             bytes = null;
         }
 
+        OnArtworkRead(bytes, track, read);
+    }
+
+    /// <summary>一张图读回来了（<paramref name="bytes"/> 为 null = 没读到）。</summary>
+    internal void OnArtworkRead(byte[]? bytes, TrackInfo track, long read)
+    {
+        // 读一张图要几十到几百毫秒，期间可能又换了歌：上一首的封面不许盖到这一首上，也不替它补读。
+        if (!track.SameTrackAs(CurrentTrack)) return;
+
         // **封面常常比元数据晚就绪。**
         //
         // 播放中启动程序时，第一次读到的 Thumbnail 往往是 null；而 null 的哈希是 0、
@@ -723,6 +912,8 @@ public sealed class SmtcWatcher : IDisposable
             _ = RetryArtworkAsync();
             return;
         }
+
+        if (!_reads.AcceptArtwork(read, track, CurrentTrack)) return;
 
         var hash = HashArtwork(bytes);
         if (hash == _artworkHash) return;
@@ -741,8 +932,10 @@ public sealed class SmtcWatcher : IDisposable
         try
         {
             // 必须重新取一次 MediaProperties：旧那份是快照，里面的 Thumbnail 不会自己变得可用。
+            var read = _reads.Begin();
             var properties = await session.TryGetMediaPropertiesAsync();
-            await RefreshArtworkAsync(properties);
+            var track = TrackInfo.FromSmtc(properties.Title, properties.Artist, properties.AlbumTitle);
+            await RefreshArtworkAsync(properties, track, read);
         }
         catch (Exception ex) when (IsTransientSmtcFailure(ex))
         {
@@ -771,12 +964,22 @@ public sealed class SmtcWatcher : IDisposable
         }
     }
 
-    private void UpdateTrack(TrackInfo track)
+    /// <returns>这次读取算数（曲目没变也算）。false = 比它晚发起的已经先回来了，这一份整个不要。</returns>
+    internal bool UpdateTrack(TrackInfo track, long read)
     {
-        if (track.SameTrackAs(CurrentTrack)) return;
-        var previousKnown = !CurrentTrack.IsEmpty;
-        CurrentTrack = track;
-        _clockTrackEpoch++;
+        bool previousKnown;
+        lock (_trackLock)
+        {
+            if (!_reads.AcceptTrack(read)) return false;
+            if (track.SameTrackAs(CurrentTrack)) return true;
+
+            previousKnown = !CurrentTrack.IsEmpty;
+            CurrentTrack = track;
+            _clockTrackEpoch++;
+
+            // 换歌了就把封面的重试次数还回去。
+            _artworkRetries = 0;
+        }
 
         // 时长先作废：这次采样很可能读回上一首的 EndTime（两个事件不同步）。
         // 位置同理：手上有上一首的锚点就记下来，之后读到与它接得上的不采信（SmtcTimelineState.PositionSuspect）。
@@ -789,6 +992,7 @@ public sealed class SmtcWatcher : IDisposable
         if (_session is null) PublishClock();
         ScheduleDurationSettle();
         TrackChanged?.Invoke(track);
+        return true;
     }
 
     /// <summary>
@@ -822,12 +1026,24 @@ public sealed class SmtcWatcher : IDisposable
     public void Dispose()
     {
         if (_disposed) return;
-        _disposed = true;
 
-        _playbackPoll?.Dispose();
-        _playbackPoll = null;
-        DetachSession();
-        if (_manager is not null) _manager.SessionsChanged -= OnSessionsChanged;
-        _manager = null;
+        // 先立标志、停掉重试：还在路上的那次启动回来时看到它就不再订阅。
+        _disposed = true;
+        _startup.Dispose();
+
+        // 限时：别的线程可能正卡在系统的媒体服务里、攥着这把锁。界面线程退出时不能跟着卡，退订漏了进程一没也就没了。
+        if (!Monitor.TryEnter(_attachLock, TimeSpan.FromMilliseconds(500))) return;
+        try
+        {
+            _playbackPoll?.Dispose();
+            _playbackPoll = null;
+            DetachSession();
+            if (_manager is { } manager) Quietly(() => manager.SessionsChanged -= OnSessionsChanged);
+            _manager = null;
+        }
+        finally
+        {
+            Monitor.Exit(_attachLock);
+        }
     }
 }

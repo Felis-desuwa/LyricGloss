@@ -96,6 +96,20 @@ public static class AppleTtml
     /// </summary>
     public const int MaxBytes = 1024 * 1024;
 
+    /// <summary>
+    /// 标签最多套多少层，超了当坏文件。真实文件是 tt / body / div / p / span / span，6 层。
+    ///
+    /// 不限的话，1 MB 里能套二十万层 div，<see cref="CollectLines"/> 是递归的，栈溢出接不住、直接带走进程 ——
+    /// 而且这个文件一直在缓存里，每次启动都会再读到。
+    /// </summary>
+    public const int MaxDepth = 64;
+
+    /// <summary>
+    /// 一行有这么多段计时就不算逐字时刻了（行照收，只是整句一起亮）。真实文件一行几十段；
+    /// 往下算是「段数 × 字数」，一行塞十万段的话要算十几秒。
+    /// </summary>
+    private const int MaxTimedSpans = 1000;
+
     /// <summary>客户端拿到的版本用的命名空间（本机 89 份全是它），属性是驼峰的 <c>songPart</c>。</summary>
     public const string InternalNamespace = "http://music.apple.com/lyric-ttml-internal";
 
@@ -249,6 +263,12 @@ public static class AppleTtml
                 IgnoreWhitespace = false,
             };
 
+            if (!WithinDepth(ttml, settings))
+            {
+                status = AppleTtmlStatus.Malformed;
+                return null;
+            }
+
             using var reader = XmlReader.Create(new StringReader(ttml), settings);
             document = XDocument.Load(reader, LoadOptions.PreserveWhitespace);
         }
@@ -313,6 +333,21 @@ public static class AppleTtml
     }
 
     /// <summary>
+    /// 建树之前先过一遍层数。之后不管谁怎么走这棵树（递归也好、按层回溯也好）都有底。
+    /// 读取器自己是循环着走的，多深都不占栈；格式不对照样抛 XmlException，由调用方接。
+    /// </summary>
+    private static bool WithinDepth(string ttml, XmlReaderSettings settings)
+    {
+        using var reader = XmlReader.Create(new StringReader(ttml), settings);
+        while (reader.Read())
+        {
+            if (reader.Depth > MaxDepth) return false;
+        }
+
+        return true;
+    }
+
+    /// <summary>
     /// Apple 给的罗马音：<c>head/metadata/iTunesMetadata/transliterations/transliteration</c>，取第一份
     /// <see cref="IsRomajiLanguage">日文罗马字</see>的；里面每个 <c>text</c> 的 <c>for</c> 是某个 p 的 <c>itunes:key</c>（L1、L2……）。
     ///
@@ -368,6 +403,7 @@ public static class AppleTtml
     /// <summary>
     /// 收一个段落里的行。本机 TTML 里 div 下面直接就是 p；嵌套的 div（规格没禁止）照样收进同一段，
     /// 段落标注取最近那层有标注的 div。p 里面不再往下找 p。
+    /// 递归的层数由 <see cref="MaxDepth"/> 在建树之前就挡住了。
     /// </summary>
     private static void CollectLines(
         XElement container, SongPart part, int section,
@@ -408,14 +444,16 @@ public static class AppleTtml
     private static LineWordTiming? WordTimingOf(XElement p, string text, long lineBegin)
     {
         List<(int Start, int Length, long BeginMs, long EndMs)>? spans = null;
+
+        // 是不是叶子每个 span 只看一次。每段字都现看的话，一个 span 里塞十万段字就是十万乘十万。
+        Dictionary<XElement, bool>? leaves = null;
         var offset = 0;
         foreach (var node in p.DescendantNodes())
         {
             if (node is not XText piece) continue;
 
             var length = piece.Value.Length;
-            if (piece.Parent is { } span && span != p && span.Name.LocalName == "span"
-                && !span.Elements().Any(e => e.Name.LocalName == "span"))
+            if (piece.Parent is { } span && span != p && span.Name.LocalName == "span" && IsLeaf(span))
             {
                 var begin = ParseTime((string?)span.Attribute("begin"));
                 var end = ParseTime((string?)span.Attribute("end"));
@@ -426,7 +464,21 @@ public static class AppleTtml
         }
 
         // 走出来的长度与行文本对不上（不该发生）就不信：下标错一位，亮的就是别的字。
-        return spans is null || offset != text.Length ? null : LineWordTiming.Build(text, spans, lineBegin);
+        return spans is null || spans.Count > MaxTimedSpans || offset != text.Length
+            ? null
+            : LineWordTiming.Build(text, spans, lineBegin);
+
+        bool IsLeaf(XElement span)
+        {
+            leaves ??= [];
+            if (!leaves.TryGetValue(span, out var leaf))
+            {
+                leaf = !span.Elements().Any(e => e.Name.LocalName == "span");
+                leaves[span] = leaf;
+            }
+
+            return leaf;
+        }
     }
 
     /// <summary>取 itunes 命名空间（内部版或交付版）上的属性，两种拼写都认。</summary>

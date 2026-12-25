@@ -1173,7 +1173,7 @@ internal sealed class ChorusGlowLayer
     }
 
     /// <summary>
-    /// 祖先们的裁剪在这段文字自己坐标里的交集（DIP）。null = 没有祖先裁它。
+    /// 祖先们的裁剪在这段文字自己坐标里的交集（DIP，从左边量起，与拍出来的快照同一套）。null = 没有祖先裁它。
     ///
     /// 为的是并排档：横向 StackPanel 给文字的可用宽度是无穷，长句超出中栏上限时整块歌词区被布局裁剪
     /// 硬切，而 RenderTargetBitmap 拍文字时不带祖先的裁剪 —— 不挡的话光会亮在一段看不见的字周围。
@@ -1182,6 +1182,7 @@ internal sealed class ChorusGlowLayer
     private Rect? VisibleRect(FrameworkElement text)
     {
         Rect? visible = null;
+        var scrolling = false;
         try
         {
             for (var node = VisualTreeHelper.GetParent(text); node is Visual visual; node = VisualTreeHelper.GetParent(node))
@@ -1190,13 +1191,23 @@ internal sealed class ChorusGlowLayer
 
                 // 放不下在滚的那一行（MarqueeLane）只露一段，但光要照**整句**算：字在滚，光跟着平移，
                 // 新露出来的字得带着光出来。那一行的左右边由 Follow 里的遮罩挡（见 MarqueeMath.GlowWindow）。
-                if (visual is MarqueeLane) continue;
+                if (visual is MarqueeLane lane)
+                {
+                    scrolling = lane.Scrolls;
+                    continue;
+                }
 
                 var clip = VisualTreeHelper.GetClip(visual);
                 if (clip is null) continue;
 
                 var bounds = visual.TransformToDescendant(text)?.TransformBounds(clip.Bounds);
                 if (bounds is not { } b) continue;
+
+                // 字在滚时，更外面的裁剪只认上下。矮条上几行的高各自取整之后可能比这一栏高一两个 DIP，布局就在外面裁一刀；
+                // 它的左右换到字的坐标里会跟着平移走，判重的键每帧都变，等于每帧重拍重算一遍整句光（实测 748×100 字号 17、
+                // 1400×134 字号 22）。左右本来就由上面说的遮罩管。
+                if (scrolling && !b.IsEmpty) b = new Rect(0, b.Y, text.ActualWidth, b.Height);
+                else b = LeftBased.Of(text, b);
 
                 var next = visible is { } v ? Rect.Intersect(v, b) : b;
                 visible = next.IsEmpty ? Rect.Empty : next;
@@ -1304,7 +1315,7 @@ internal sealed class ChorusGlowLayer
         Point origin;
         try
         {
-            origin = text.TransformToAncestor(_root).Transform(new Point(0, 0));
+            origin = LeftBased.TopLeft(text, _root);
         }
         catch (InvalidOperationException)
         {
@@ -1515,7 +1526,7 @@ internal sealed class ChorusGlowLayer
 
         // 光往字外伸出去多远 = 贴图左边比字左边多出来的那段（光是左右对称模糊出来的）。
         var reach = Math.Max(0, -bitmap.Left);
-        var (left, right, fadeLeft, fadeRight) = MarqueeMath.GlowWindow(lane.ActualWidth, lane.Overflow, lane.Offset, reach);
+        var (left, right, fadeLeft, fadeRight) = MarqueeMath.GlowWindow(lane.ActualWidth, lane.Overflow, lane.HiddenLeft, reach);
 
         // 换到贴图自己的坐标（Absolute 画刷按元素本地 DIP 算）。
         var start = laneLeft + left - imageLeft;

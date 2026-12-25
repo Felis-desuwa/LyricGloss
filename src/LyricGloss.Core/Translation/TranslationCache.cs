@@ -75,15 +75,179 @@ public sealed class TranslationCache : IDisposable
     private long _audioFeaturesRevision;
     private readonly SqliteConnection _connection;
 
-    public TranslationCache(string databasePath)
+    /// <summary>库文件的路径。内存库（<see cref="InMemory"/>）是空串。</summary>
+    private readonly string _path;
+
+    /// <summary>
+    /// 打开（没有就新建）。**文件损坏时换一份新的**：旧文件连同附属文件改名留存、不删，见 <see cref="RebuiltFrom"/>。
+    /// 别的打不开的原因（被占用、磁盘满、只读）照常抛出去，一个字节都不动。
+    /// </summary>
+    /// <param name="verify">
+    /// 打开时顺便查一遍有没有坏页。只有控制器启动时开的那一条要（见 <see cref="OpenedCache"/>）：
+    /// 文件头坏了一打开就知道，数据页坏了要读到那一页才报错。设置窗口每开一次页就开一次库，不查。
+    /// </param>
+    public TranslationCache(string databasePath, bool verify = false)
     {
         var directory = Path.GetDirectoryName(databasePath);
         if (!string.IsNullOrEmpty(directory)) Directory.CreateDirectory(directory);
 
+        _path = databasePath;
         _connection = new SqliteConnection(ConnectionStringFor(databasePath));
 
+        try
+        {
+            Prepare(verify);
+        }
+        catch (SqliteException ex) when (IsDamage(ex))
+        {
+            // 改名之前要把自己这条放开；Dispose 只是还给连接池，文件还开着，得连池一起清。
+            Release();
+
+            if (DatabaseQuarantine.SetAside(databasePath, DateTime.Now) is not { } old)
+            {
+                // 还有别的连接开着它（设置窗口开库时，控制器那条正开着）：这次换不了，留个记号，下次启动再换。
+                MarkSuspect();
+                throw;
+            }
+
+            Log.Write($"[缓存] 库损坏（{CacheGuard.Describe(ex)}），旧文件改名为 {Path.GetFileName(old)}，换新库");
+            ClearSuspect();
+            RebuiltFrom = old;
+
+            _connection = new SqliteConnection(ConnectionStringFor(databasePath));
+            try
+            {
+                Prepare(verify: false);
+            }
+            catch
+            {
+                Release();
+                throw;
+            }
+        }
+        catch
+        {
+            Release();
+            throw;
+        }
+    }
+
+    private TranslationCache()
+    {
+        _path = string.Empty;
+        _connection = new SqliteConnection("Data Source=:memory:;Pooling=False");
+        Prepare(verify: false);
+    }
+
+    /// <summary>只在内存里的一份，退出就没了。库文件实在打不开时先顶着，见 <see cref="OpenedCache.Open"/>。</summary>
+    public static TranslationCache InMemory() => new();
+
+    /// <summary>
+    /// 这次打开时发现原来的库坏了、换了新的：旧文件现在的完整路径。没换过是 null。
+    /// </summary>
+    public string? RebuiltFrom { get; }
+
+    /// <summary>
+    /// 库被别的连接占着时最多等几秒。Microsoft.Data.Sqlite 默认 30 秒，而读写库的地方大多在界面线程上 ——
+    /// 等满 30 秒就是「未响应」。本程序自己的事务都是毫秒级，最长的是清除（实测 100 MB 的库约 0.7 秒）。
+    /// </summary>
+    internal const int BusyTimeoutSeconds = 3;
+
+    /// <summary>
+    /// 这么大以内的库，启动时每次都查一遍坏页；再大的只在上次运行读到过坏页（<see cref="SuspectPath"/>）时才查。
+    /// 实测（Release，文件已在系统缓存里）<c>quick_check</c>：7 MB 5 ms、34 MB 25 ms、102 MB 78 ms、339 MB 350 ms。
+    /// 听过 319 首的库大约 10 MB。
+    /// </summary>
+    internal const long AlwaysCheckBytes = 32 * 1024 * 1024;
+
+    /// <summary>「上次运行读到过坏页」的记号：一个空文件，放在库旁边。查过之后删掉。</summary>
+    private string SuspectPath => _path + ".suspect";
+
+    /// <summary>
+    /// 是不是文件损坏：不是数据库（26）、数据库映像坏了（11）。
+    /// **只认这两个**：被占用（5 / 6）、只读（8）、读写出错（10）、磁盘满（13）、打不开（14）都可能只是暂时的，
+    /// 那时把用户的库改名换掉，等于把好好的缓存弄丢。
+    /// </summary>
+    internal static bool IsDamage(SqliteException ex) => ex.SqliteErrorCode is 11 or 26;
+
+    /// <summary>记下「这个库可能坏了」，下次启动不管多大都查一遍。写不进去就算了。</summary>
+    internal void MarkSuspect()
+    {
+        if (_path.Length == 0) return;
+        try
+        {
+            File.WriteAllBytes(SuspectPath, []);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Log.WriteDeduped("[缓存]", $"留不下检查记号：{ex.GetType().Name}");
+        }
+    }
+
+    private void ClearSuspect()
+    {
+        try
+        {
+            File.Delete(SuspectPath);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // 删不掉的后果只是下次启动再查一遍。
+        }
+    }
+
+    /// <summary>打开连接，设好这条连接的选项，该查就查，再建表 / 迁移。</summary>
+    private void Prepare(bool verify)
+    {
         _connection.Open();
+
+        // 删掉、改短的内容当场用零盖掉。SQLite 默认只把那一页标成空闲，原文照样留在文件里：
+        // 实测 200 首清除之后按字节搜还有 24123 处。这个选项只对本连接有效，所以每次打开都要设。
+        Execute("PRAGMA secure_delete = ON");
+
+        // 查要排在建表 / 迁移前面：迁移会整表重写，不能在一个坏库上做。
+        if (verify) CheckPages();
+
         Initialize();
+        FinishErasing(startup: verify);
+    }
+
+    private void CheckPages()
+    {
+        var suspect = File.Exists(SuspectPath);
+        var file = new FileInfo(_path);
+        if (!suspect && file.Exists && file.Length > AlwaysCheckBytes) return;
+
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        using var command = _connection.CreateCommand();
+        command.CommandText = "PRAGMA quick_check(1)";
+        var verdict = command.ExecuteScalar() as string;
+        var ms = clock.ElapsedMilliseconds;
+
+        // 坏得轻时它不抛异常，而是返回一行说明（以 "***" 开头）。说明里只有页号，但也不进日志。
+        if (!string.Equals(verdict, "ok", StringComparison.OrdinalIgnoreCase))
+        {
+            Log.Write($"[缓存] 检查出坏页，用了 {ms}ms");
+            throw new SqliteException("quick_check 没有通过", 11);
+        }
+
+        if (suspect) Log.Write($"[缓存] 上次运行读到过坏页，这次检查没有问题，用了 {ms}ms");
+        else if (ms >= 100) Log.Write($"[缓存] 检查坏页用了 {ms}ms");
+        ClearSuspect();
+    }
+
+    /// <summary>关掉连接，并让连接池也放开文件（只清这一个库的池，不碰别人的）。</summary>
+    private void Release()
+    {
+        _connection.Dispose();
+        SqliteConnection.ClearPool(_connection);
+    }
+
+    private void Execute(string sql)
+    {
+        using var command = _connection.CreateCommand();
+        command.CommandText = sql;
+        command.ExecuteNonQuery();
     }
 
     /// <summary>
@@ -94,6 +258,7 @@ public sealed class TranslationCache : IDisposable
     {
         DataSource = databasePath,
         Mode = SqliteOpenMode.ReadWriteCreate,
+        DefaultTimeout = BusyTimeoutSeconds,
     }.ToString();
 
     private static string? _pathForTests;
@@ -745,19 +910,24 @@ public sealed class TranslationCache : IDisposable
     /// <summary>
     /// 实时链路确认了这份指纹此刻正属于当前这首歌。只更新时间戳，不动正文。
     ///
+    /// **按 (曲目键, 指纹) 刷新，不许只按指纹。** 同一份歌词可能还挂在另一首歌名下（换歌那一瞬存错的，见
+    /// <see cref="TrackLyricPairing"/>）；原来只按指纹，放对的那首时把错的那份也一起刷成「最近确认过」，
+    /// 离线放另一首时恰好按这个时间挑中它，整首显示别的歌。
+    ///
     /// 离线时要在同一首歌的多份指纹之间挑一份，
     /// **"最近一次被实时确认过"是其中唯一基于观测的判据** —— 挑错了整首歌会稳定差一行，
     /// 而用户能给出的描述只会是"有时候差一行"，根本无从定位。
     /// </summary>
-    public void TouchArchive(string fingerprint)
+    public void TouchArchive(string trackKey, string fingerprint)
     {
-        if (string.IsNullOrEmpty(fingerprint)) return;
+        if (string.IsNullOrEmpty(trackKey) || string.IsNullOrEmpty(fingerprint)) return;
 
         lock (_gate)
         {
             using var command = _connection.CreateCommand();
             command.CommandText =
-                "UPDATE archives SET last_live_at = $l WHERE fingerprint = $f";
+                "UPDATE archives SET last_live_at = $l WHERE track_key = $k AND fingerprint = $f";
+            command.Parameters.AddWithValue("$k", trackKey);
             command.Parameters.AddWithValue("$f", fingerprint);
             command.Parameters.AddWithValue("$l", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
             command.ExecuteNonQuery();
@@ -783,9 +953,7 @@ public sealed class TranslationCache : IDisposable
     {
         lock (_gate)
         {
-            using var command = _connection.CreateCommand();
-            command.CommandText = "DELETE FROM archives; DELETE FROM song_structure; DELETE FROM audio_features;";
-            command.ExecuteNonQuery();
+            Erase("DELETE FROM archives; DELETE FROM song_structure; DELETE FROM audio_features;");
             _audioFeaturesRevision++;
 
             // **删也是一次写。** 其余四条写路径都自增了，唯独这里原本漏掉，
@@ -1178,16 +1346,134 @@ public sealed class TranslationCache : IDisposable
     {
         lock (_gate)
         {
-            using var command = _connection.CreateCommand();
             // 档案里存的是**歌词原文**。用户点了"清空缓存"却把原文留在盘上，
             // 是这一整套里最不能接受的失败：他以为清掉了，实际没有，而且不会有任何症状提示他。
-            command.CommandText =
+            Erase(
                 "DELETE FROM translations; DELETE FROM timelines; DELETE FROM archives; DELETE FROM song_structure; " +
-                "DELETE FROM audio_features;";
-            command.ExecuteNonQuery();
+                "DELETE FROM audio_features;");
             _archiveRevision++;
             _audioFeaturesRevision++;
         }
+    }
+
+    // ==================== 真的擦掉 ====================
+
+    /// <summary>
+    /// 库头里的 <c>user_version</c> 记着擦到哪一步了：0 = 老版本留下的、没记过；1 = 删了行，但文件还没重写；2 = 干净。
+    /// 本库没有拿 <c>user_version</c> 当别的用（表结构的迁移看列名，不看版本号），老版本也不看它。
+    /// </summary>
+    private const int EraseUnfinished = 1;
+    private const int Erased = 2;
+
+    /// <summary>
+    /// 删行，并让删掉的内容从文件里消失。需在 <see cref="_gate"/> 内调用。
+    ///
+    /// 只 <c>DELETE</c> 不够，只开 <c>secure_delete</c> 也不够（实测，200 首、按字节搜，表里是还剩几处）：
+    /// <code>
+    ///                                   DELETE 后   VACUUM 后   checkpoint 后
+    /// 什么都不开                          24123          —            —
+    /// 只开 secure_delete                    181          —            —     ← 开它之前就删掉的那些
+    /// secure_delete + VACUUM                181          0            —
+    /// 同上，库是 WAL 模式                 12649      11838            0     ← 旧内容还在 -wal 里
+    /// </code>
+    /// 所以三样都要：<c>secure_delete</c>（打开连接时设）管平时按行删除与覆盖，<c>VACUUM</c> 把整个文件重写一遍、
+    /// 清掉老版本留下的，checkpoint 把 <c>-wal</c> 截成零（不是 WAL 模式时它什么都不做）。
+    ///
+    /// 耗时主要在盖零那一步，与删掉的量成正比：7 MB 约 60 ms，34 MB 约 220 ms，102 MB 约 0.7 秒，都是用户点了「清除」之后一次性的。
+    /// VACUUM 只搬留下来的行，几毫秒到几十毫秒。
+    ///
+    /// 删行与做记号在同一个事务里：删完、重写之前程序没了（或者重写失败），下次打开库时由 <see cref="FinishErasing"/> 接着做完。
+    /// </summary>
+    private void Erase(string deletes)
+    {
+        try
+        {
+            using (var transaction = _connection.BeginTransaction())
+            {
+                using var command = _connection.CreateCommand();
+                command.Transaction = transaction;
+                command.CommandText = deletes + $" PRAGMA user_version = {EraseUnfinished};";
+                command.ExecuteNonQuery();
+                transaction.Commit();
+            }
+        }
+        catch (SqliteException ex) when (IsDamage(ex))
+        {
+            // 删都删不动：如实抛给界面（「清除失败」），下次启动会检查、换新库。
+            MarkSuspect();
+            throw;
+        }
+
+        FinishErasing(startup: false);
+    }
+
+    /// <summary>
+    /// 有没做完的擦除就接着做。失败只记日志：行已经删了、新删的内容也盖了零，剩下的是老版本留下的残迹，记号还在，下次打开再试。
+    /// </summary>
+    /// <param name="startup">
+    /// 控制器启动时开的那一条：顺便补擦**老版本清除过**的库。用户当时点了「清空」、界面也说清了，原文却还在文件里；
+    /// 现在表是空的，再点一次设置页只会说「本来就没有」，不补就永远留着。只有真有空闲页时才重写，每个库最多一次；
+    /// 大库（<see cref="AlwaysCheckBytes"/> 以上）重写要一秒以上，不在启动时做，等下一次清除（表已经空了的由 <see cref="EraseLeftovers"/> 做）。
+    /// </param>
+    private void FinishErasing(bool startup)
+    {
+        try
+        {
+            var state = ReadPragma("user_version");
+            if (state != EraseUnfinished)
+            {
+                if (state != 0 || !startup) return;
+
+                // 没有空闲页不等于干净：老版本清空过、之后空出来的页又被用掉的话，旧内容还留在那些页的空隙里。
+                // 分不出来，就不替它记成「干净」，留给用户下一次点清除时重写。
+                if (ReadPragma("freelist_count") == 0) return;
+
+                if (ReadPragma("page_count") * ReadPragma("page_size") > AlwaysCheckBytes) return;
+            }
+
+            Execute("VACUUM");
+
+            using (var command = _connection.CreateCommand())
+            {
+                command.CommandText = "PRAGMA wal_checkpoint(TRUNCATE)";
+                using var reader = command.ExecuteReader();
+
+                // 第一列非零 = 还有别的连接在读旧内容，-wal 截不掉。
+                if (reader.Read() && reader.GetInt32(0) != 0)
+                {
+                    Log.Write("[缓存] 清除之后还有别的连接在读，日志文件这次截不掉，下次打开再做");
+                    return;
+                }
+            }
+
+            Execute($"PRAGMA user_version = {Erased}");
+        }
+        catch (SqliteException ex)
+        {
+            Log.Write($"[缓存] 清除之后重写文件没做完，下次打开再做：{CacheGuard.Describe(ex)}");
+        }
+    }
+
+    /// <summary>
+    /// 用户点了「清除」、可表里本来就是空的：把老版本清空时留在文件空隙里的旧内容擦掉。已经擦过的库什么都不做。
+    /// 不做的话，设置页只会说「本来就没有」，而原文还能从文件里读出来，再点多少次也一样。
+    /// </summary>
+    public void EraseLeftovers()
+    {
+        lock (_gate)
+        {
+            if (ReadPragma("user_version") == Erased) return;
+
+            Execute($"PRAGMA user_version = {EraseUnfinished}");
+            FinishErasing(startup: false);
+        }
+    }
+
+    private long ReadPragma(string name)
+    {
+        using var command = _connection.CreateCommand();
+        command.CommandText = "PRAGMA " + name;
+        return Convert.ToInt64(command.ExecuteScalar());
     }
 
     public void Dispose() => _connection.Dispose();

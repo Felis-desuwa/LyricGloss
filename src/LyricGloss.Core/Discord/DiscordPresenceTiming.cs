@@ -77,6 +77,42 @@ public sealed class DiscordLineMemory
     }
 }
 
+/// <summary>
+/// 暂停满一分钟就把 Discord 上那张卡撤掉，接着放再挂回去。纯状态 + 外面给的钟，只在 UI 线程上用。
+///
+/// 只认「在不在放」，不看是哪一首：暂停着切歌、Apple Music 关掉又打开（还没点播放）都不重新计时 ——
+/// 不然人早就不听了，卡片又冒出来一分钟。
+/// </summary>
+public sealed class DiscordPauseTimer
+{
+    public const long HideAfterMs = 60_000;
+
+    private long? _pausedAt;
+
+    /// <summary>暂停够久了，Discord 上不显示。</summary>
+    public bool Hidden { get; private set; }
+
+    /// <summary>每拍调一次，返回 <see cref="Hidden"/>。</summary>
+    public bool Update(bool playing, long nowMs)
+    {
+        if (playing)
+        {
+            Reset();
+            return false;
+        }
+
+        _pausedAt ??= nowMs;
+        return Hidden = nowMs - _pausedAt.Value >= HideAfterMs;
+    }
+
+    /// <summary>从头计时（功能关掉时）。</summary>
+    public void Reset()
+    {
+        _pausedAt = null;
+        Hidden = false;
+    }
+}
+
 /// <summary>Discord 那一路几个「什么时候」的判断（纯函数，控制器每 500ms 问一次）。</summary>
 public static class DiscordPresenceTiming
 {
@@ -124,8 +160,11 @@ public static class DiscordPresenceTiming
     /// 有歌在放就说「正在连」，不说「此刻没在放歌」—— 那正是用户盯着看它灵不灵的时候（代码审查查出来的）。
     /// </summary>
     /// <param name="hasClientId">填了应用 ID 没有：没填就不连，那一行要说清楚差的是这个，不是 Discord 没开。</param>
-    public static DiscordLinkState Reported(DiscordLinkState state, bool featureOn, bool hasClientId, bool hasTrack) =>
+    /// <param name="pausedOut">暂停太久、卡片撤掉了（<see cref="DiscordPauseTimer"/>）：连着也说「没在放歌，不显示」，不说「正在连」。</param>
+    public static DiscordLinkState Reported(
+        DiscordLinkState state, bool featureOn, bool hasClientId, bool hasTrack, bool pausedOut = false) =>
         featureOn && !hasClientId ? DiscordLinkState.NeedsClientId
+        : pausedOut && featureOn && state is DiscordLinkState.Idle or DiscordLinkState.Connected ? DiscordLinkState.Idle
         : state == DiscordLinkState.Idle && featureOn && hasTrack ? DiscordLinkState.Connecting
         : state;
 }

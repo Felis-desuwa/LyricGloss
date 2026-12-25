@@ -28,7 +28,13 @@ public sealed class OfflineLyricSource
     /// </summary>
     private const long CalibrationRefreshMs = 60 * 60 * 1000;
 
+    /// <summary>库读不出来时隔多久再试一次。每一拍都会来问，坏着的库不能每拍都读一遍。</summary>
+    private const long UnreadableRetryMs = 10_000;
+
+    private const string UnreadableNotice = "本机档案读不出来 —— 打开歌词页照常显示";
+
     private readonly TranslationCache _cache;
+    private readonly CacheGuard _guard;
     private readonly Func<bool> _useAppleTiming;
     private readonly Func<long> _clock;
 
@@ -46,14 +52,20 @@ public sealed class OfflineLyricSource
     private bool _attemptAppleTiming;
     private bool _attemptSucceeded;
 
+    /// <summary>上一次是库读不出来（不是「没有档案」）：到这个时刻再试。没在等时是 null。</summary>
+    private long? _unreadableUntilMs;
+
     /// <param name="useAppleTiming">
     /// 要不要拿 Apple TTML 的逐行起点补时间轴的空洞（设置「读取 Apple Music 的段落标注」与「用段落标注里的时刻补时间轴」都开着）。
     /// 不给就是不用 —— 只按学到的走，与原来逐位相同。
     /// </param>
-    /// <param name="clock">毫秒时钟（默认 <c>Environment.TickCount64</c>），只用来决定标定多久重算一次。</param>
-    public OfflineLyricSource(TranslationCache cache, Func<bool>? useAppleTiming = null, Func<long>? clock = null)
+    /// <param name="clock">毫秒时钟（默认 <c>Environment.TickCount64</c>），决定标定多久重算一次、库读不出来时隔多久再试。</param>
+    /// <param name="guard">读库的兜底。控制器传它自己那一份（库被占用时大家一起歇）；不给就自己建一份。</param>
+    public OfflineLyricSource(
+        TranslationCache cache, Func<bool>? useAppleTiming = null, Func<long>? clock = null, CacheGuard? guard = null)
     {
         _cache = cache;
+        _guard = guard ?? new CacheGuard(cache);
         _useAppleTiming = useAppleTiming ?? (static () => false);
         _clock = clock ?? (static () => Environment.TickCount64);
     }
@@ -134,7 +146,8 @@ public sealed class OfflineLyricSource
         if (identity == _attemptKey
             && durationMs == _attemptDurationMs
             && revision == _attemptRevision
-            && appleTiming == _attemptAppleTiming)
+            && appleTiming == _attemptAppleTiming
+            && (_unreadableUntilMs is not { } retryAt || _clock() < retryAt))
         {
             return _attemptSucceeded;
         }
@@ -149,8 +162,23 @@ public sealed class OfflineLyricSource
         _composition = null;
         BestCandidate = null;
         Progress = TimelineProgress.None;
+        _unreadableUntilMs = null;
 
-        var candidates = _cache.FindArchives(track.Title, track.Artist);
+        // 这里跑在界面线程上（推算定时器、看门狗、每一拍采集）。原来没有兜底，库里坏一页就整个程序退出。
+        // 「读不出来」和「没有档案」要分开：后者会劝用户再听一遍，前者听多少遍都没用。
+        var candidates = _guard.Read<IReadOnlyList<LyricArchive>?>(
+            "读档案",
+            cache => MisfiledArchives.Exclude(
+                cache.FindArchives(track.Title, track.Artist), durationMs, cache.FindArchiveTracks),
+            null);
+
+        if (candidates is null)
+        {
+            _unreadableUntilMs = _clock() + UnreadableRetryMs;
+            LastFailure = UnreadableNotice;
+            return false;
+        }
+
         if (candidates.Count == 0)
         {
             LastFailure = "这首还没听过 —— 开着歌词页放一遍就有了";
@@ -261,19 +289,9 @@ public sealed class OfflineLyricSource
         return false;
     }
 
-    private SongStructure? ReadStructure(string fingerprint)
-    {
-        try
-        {
-            return _cache.GetStructure(fingerprint);
-        }
-        catch (Exception ex)
-        {
-            // 补洞是附加的：读不到结构就只按学到的走，不能让挑档案整个失败。
-            Log.WriteDeduped("[歌词条]", $"离线：读段落结构失败 {ex.GetType().Name}");
-            return null;
-        }
-    }
+    /// <summary>补洞是附加的：读不到结构就只按学到的走，不能让挑档案整个失败。</summary>
+    private SongStructure? ReadStructure(string fingerprint) =>
+        _guard.Read("读段落结构", cache => cache.GetStructure(fingerprint), null);
 
     /// <summary>
     /// 全局标定（学到的 − TTML 的常量）。按需算、一小时重算一次；结论变了才记日志。
@@ -284,16 +302,9 @@ public sealed class OfflineLyricSource
         var now = _clock();
         if (_calibration is { } cached && now - _calibratedAtMs < CalibrationRefreshMs) return cached;
 
-        TimelineCalibration fresh;
-        try
-        {
-            fresh = TimelineSynthesis.Calibrate(_cache.ListTimelineCalibration());
-        }
-        catch (Exception ex)
-        {
-            Log.WriteDeduped("[时间轴]", $"TTML 标定失败 {ex.GetType().Name}，用默认值");
-            fresh = TimelineCalibration.Default;
-        }
+        // 读不出来就用默认值。
+        var fresh = _guard.Read(
+            "读时间轴标定", cache => TimelineSynthesis.Calibrate(cache.ListTimelineCalibration()), TimelineCalibration.Default);
 
         if (_calibration != fresh)
         {
@@ -318,6 +329,7 @@ public sealed class OfflineLyricSource
         _attemptRevision = -1;
         _attemptAppleTiming = false;
         _attemptSucceeded = false;
+        _unreadableUntilMs = null;
         LastFailure = string.Empty;
         Progress = TimelineProgress.None;
     }

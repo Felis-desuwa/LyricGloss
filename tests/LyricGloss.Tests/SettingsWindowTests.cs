@@ -793,6 +793,167 @@ public class SettingsWindowTests
         Assert.Null(error);
     }
 
+    /// <summary>
+    /// 缓存库坏过一次，旧文件会改名留在原地，里面照样是歌词原文。库里已经空了的时候按「清空」原来会说「本来就没有」然后返回，
+    /// 用户以为删干净了，那份还在盘上。被占着删不掉时也要说出来，不能报成功。
+    /// </summary>
+    [Fact]
+    public void 清空档案会连坏掉的旧缓存文件一起删_删不掉要说()
+    {
+        var leftover = TranslationCache.DefaultPath + ".corrupt-20260101-000000";
+        var error = RunOnStaThread(() =>
+        {
+            using (var cache = new TranslationCache(TranslationCache.DefaultPath)) cache.ClearArchives();
+            System.IO.File.WriteAllText(leftover, "旧库");
+
+            string? asked = null;
+            var window = new SettingsWindow(new AppSettings())
+            {
+                ConfirmForTests = text =>
+                {
+                    asked = text;
+                    return true;
+                },
+            };
+            Layout(window, 820, 720);
+            var button = (Button)window.FindName("ClearArchiveButton")!;
+            var footnote = (TextBlock)window.FindName("FootText")!;
+
+            using (new System.IO.FileStream(leftover, System.IO.FileMode.Open, System.IO.FileAccess.Read, System.IO.FileShare.Read))
+            {
+                Click(button);
+            }
+
+            Assert.Contains("坏掉", asked);
+            Assert.True(System.IO.File.Exists(leftover));
+            Assert.Contains("没删掉", footnote.Text);
+
+            Click(button);
+            Assert.False(System.IO.File.Exists(leftover));
+            Assert.Contains("删掉了 1 份", footnote.Text);
+            window.Close();
+        });
+
+        System.IO.File.Delete(leftover);
+        Assert.Null(error);
+    }
+
+    /// <summary>
+    /// 「清除译文缓存」走的是另一条路，同样要删坏掉的旧文件。那里面有歌词原文与译文；
+    /// 库本来就是空的、只剩旧文件时也不能一句「本来就没有」就返回。
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void 清除译文缓存也连坏掉的旧文件一起删(bool withTranslation)
+    {
+        var leftover = TranslationCache.DefaultPath + ".corrupt-20260101-000001";
+        var error = RunOnStaThread(() =>
+        {
+            using (var cache = new TranslationCache(TranslationCache.DefaultPath))
+            {
+                cache.Clear();
+                if (withTranslation)
+                {
+                    cache.Put(new TranslationResult("FP-CLEAR", ["走回家"], "Ollama"), "简体中文", "t", "a", "m");
+                }
+            }
+
+            System.IO.File.WriteAllText(leftover, "旧库");
+
+            var asked = string.Empty;
+            var window = new SettingsWindow(new AppSettings())
+            {
+                ConfirmForTests = text =>
+                {
+                    asked = text;
+                    return true;
+                },
+            };
+            Layout(window, 820, 720);
+            Click((Button)window.FindName("ClearCacheButton")!);
+
+            Assert.Contains("坏掉", asked);
+            Assert.False(System.IO.File.Exists(leftover));
+            Assert.Contains("删掉了 1 份", ((TextBlock)window.FindName("FootText")!).Text);
+            window.Close();
+        });
+
+        System.IO.File.Delete(leftover);
+        Assert.Null(error);
+    }
+
+    /// <summary>
+    /// 启动时库被别的程序占着，控制器这次运行用的是内存里的一份。清空时只叫它清的话，盘上的歌词原文一行没删，
+    /// 页脚却报「已清除」。
+    /// </summary>
+    [Fact]
+    public void 控制器用的是内存里那份时_清空档案也要清掉盘上的()
+    {
+        var error = RunOnStaThread(() =>
+        {
+            using (var disk = new TranslationCache(TranslationCache.DefaultPath))
+            {
+                disk.ClearArchives();
+                disk.PutArchive(new LyricArchive("k", "FP-DISK", "t", "a", "", ["one"], [], 1000, LyricOrigin.Observed, DateTimeOffset.UtcNow));
+            }
+
+            using var memory = TranslationCache.InMemory();
+            var told = 0;
+            var window = new SettingsWindow(new AppSettings(), clearArchives: () =>
+            {
+                told++;
+                var count = memory.CountArchives();
+                memory.ClearArchives();
+                return count;
+            })
+            {
+                ConfirmForTests = _ => true,
+            };
+            Layout(window, 820, 720);
+            Click((Button)window.FindName("ClearArchiveButton")!);
+
+            Assert.Equal(1, told);
+            using (var disk = new TranslationCache(TranslationCache.DefaultPath)) Assert.Equal(0, disk.CountArchives());
+            Assert.Contains("已清除 1 首歌", ((TextBlock)window.FindName("FootText")!).Text);
+            window.Close();
+        });
+        Assert.Null(error);
+    }
+
+    /// <summary>表里是空的、文件里还留着老版本清空时没擦掉的原文：点清除不能只说一句「本来就没有」。</summary>
+    [Theory]
+    [InlineData("ClearArchiveButton", "没有档案")]
+    [InlineData("ClearCacheButton", "没有译文缓存")]
+    public void 本来就没有的时候点清除_也把老版本的残留擦掉(string button, string says)
+    {
+        var error = RunOnStaThread(() =>
+        {
+            using (var cache = new TranslationCache(TranslationCache.DefaultPath)) cache.Clear();
+            using (var raw = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={TranslationCache.DefaultPath};Pooling=False"))
+            {
+                raw.Open();
+                using var command = raw.CreateCommand();
+                command.CommandText = "PRAGMA user_version = 0";
+                command.ExecuteNonQuery();
+            }
+
+            var window = new SettingsWindow(new AppSettings()) { ConfirmForTests = _ => throw new InvalidOperationException("没有东西可删，不该问") };
+            Layout(window, 820, 720);
+            Click((Button)window.FindName(button)!);
+            Assert.Contains(says, ((TextBlock)window.FindName("FootText")!).Text);
+            window.Close();
+
+            // 2 = 重写过、擦干净了（CacheEraseTests 守着真的擦没擦）。
+            using var after = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={TranslationCache.DefaultPath};Pooling=False");
+            after.Open();
+            using var read = after.CreateCommand();
+            read.CommandText = "PRAGMA user_version";
+            Assert.Equal(2L, read.ExecuteScalar());
+        });
+        Assert.Null(error);
+    }
+
     private static void Layout(Window window, double width, double height)
     {
         window.Measure(new Size(width, height));

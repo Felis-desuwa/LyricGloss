@@ -249,8 +249,7 @@ public static class ModelCatalog
             ? DateTimeOffset.FromUnixTimeSeconds(seconds)
             : null;
 
+    /// <summary>某一条的说明里夹着半个 emoji 时，别把整张列表都当成「看不懂」。</summary>
     private static string Text(JsonElement element, string name) =>
-        element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String
-            ? value.GetString() ?? string.Empty
-            : string.Empty;
+        JsonFields.DropLoneSurrogates(JsonFields.Text(element, name));
 }

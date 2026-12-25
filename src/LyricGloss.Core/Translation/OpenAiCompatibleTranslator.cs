@@ -49,7 +49,8 @@ public sealed class OpenAiCompatibleTranslator(
     {
         if (chunk.TryGetProperty("usage", out var usage) && usage.ValueKind == JsonValueKind.Object)
         {
-            state.Usage = new TokenUsage(Count(usage, "prompt_tokens"), Count(usage, "completion_tokens"));
+            state.Usage = new TokenUsage(
+                JsonFields.Count(usage, "prompt_tokens"), JsonFields.Count(usage, "completion_tokens"));
         }
 
         if (!chunk.TryGetProperty("choices", out var choices)
@@ -59,39 +60,33 @@ public sealed class OpenAiCompatibleTranslator(
         }
 
         var choice = choices[0];
+        if (choice.ValueKind != JsonValueKind.Object) return StreamProgress.None;
+
         var progress = StreamProgress.None;
 
         if (choice.TryGetProperty("delta", out var delta) && delta.ValueKind == JsonValueKind.Object)
         {
             // 思考内容各家叫法不同，只拿来判断「还活着」，不往译文里放。
-            if (Text(delta, "reasoning_content").Length > 0 || Text(delta, "reasoning").Length > 0)
+            if (JsonFields.Text(delta, "reasoning_content").Length > 0 || JsonFields.Text(delta, "reasoning").Length > 0)
             {
                 progress = StreamProgress.Thinking;
             }
 
-            var content = Text(delta, "content");
+            var content = JsonFields.Text(delta, "content");
             if (content.Length > 0)
             {
                 state.Content.Append(content);
                 progress = StreamProgress.Text;
             }
 
-            if (Text(delta, "refusal").Length > 0) state.Refused = true;
+            if (JsonFields.Text(delta, "refusal").Length > 0) state.Refused = true;
         }
 
         // 不因为 finish_reason 就停：用量在它后面那一段才来。
-        var finish = Text(choice, "finish_reason");
+        var finish = JsonFields.Text(choice, "finish_reason");
         if (finish.Length > 0) progress = StreamProgress.Text;
         if (finish == "content_filter") state.Refused = true;
 
         return progress;
     }
-
-    private static string Text(JsonElement element, string name) =>
-        element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String
-            ? value.GetString() ?? string.Empty
-            : string.Empty;
-
-    private static long Count(JsonElement element, string name) =>
-        element.TryGetProperty(name, out var value) && value.TryGetInt64(out var count) ? count : 0;
 }

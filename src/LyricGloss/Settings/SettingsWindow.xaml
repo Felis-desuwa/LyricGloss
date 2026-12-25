@@ -223,7 +223,7 @@
                             <local:RowStack>
                                 <local:SettingRow x:Name="DiscordRow" Title="在 Discord 上显示正在听的歌"
                                                   Description="歌名、艺人和进度条，Discord 好友看得见。"
-                                                  Details="连本机 Discord 桌面版，在你的资料上显示「正在听」—— 歌名、艺人、进度条，暂停时停住并带一个暂停图标；关掉 Apple Music 或者关掉这一项就撤掉。Discord 没开时什么都不做，开了会自动连上。要先在下面填你自己的 Discord 应用 ID。别的同类工具也开着的话，两边会同时显示。">
+                                                  Details="连本机 Discord 桌面版，在你的资料上显示「正在听」—— 歌名、艺人、进度条，暂停时停住并带一个暂停图标，满一分钟就撤掉、接着放再出现；关掉 Apple Music 或者关掉这一项就撤掉。Discord 没开时什么都不做，开了会自动连上。要先在下面填你自己的 Discord 应用 ID。别的同类工具也开着的话，两边会同时显示。">
                                     <local:SettingRow.Note>
                                         <TextBlock x:Name="DiscordStatusText" Style="{StaticResource RowDescription}" />
                                     </local:SettingRow.Note>

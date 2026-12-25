@@ -28,13 +28,30 @@ public static class TranslationInheritance
     private const int MinAdoptLines = 2;
 
     /// <summary>
-    /// 尝试迁移。不成立时返回 null，调用方照常走正常的翻译流程。
+    /// 尝试迁移，**先看两边是不是同一种目标语言**：不是就不迁移，照常重翻。
+    ///
+    /// 迁移过来的译文会按新指纹再存一份。原来这里不看语言，存的时候用的又是设置里此刻的值：
+    /// 手上是简体译文、设置已经切到繁體时，在主窗口与迷你播放器之间切一次，简体就存成了繁體的。
+    /// </summary>
+    /// <param name="previousStamp">手上那份是按什么翻的。</param>
+    /// <param name="wanted">现在要的是按什么翻的。</param>
+    public static TranslationResult? Inherit(
+        TranslationResult previous,
+        IReadOnlyList<string> previousSource,
+        TranslationStamp previousStamp,
+        string newFingerprint,
+        IReadOnlyList<string> newSource,
+        TranslationStamp wanted) =>
+        previousStamp.CanCarryOverTo(wanted) ? Inherit(previous, previousSource, newFingerprint, newSource) : null;
+
+    /// <summary>
+    /// 尝试迁移（只看原文，不看语言 —— 程序里一律走上面那个）。不成立时返回 null，调用方照常走正常的翻译流程。
     ///
     /// 返回的结果可能是不完整的（<see cref="TranslationResult.MissingIndices"/> 非空）：
     /// 那表示新歌词里多出来的行在旧译文里查不到，交给既有的补译路径去补，
     /// 而不是为了这几行把整首重翻一遍。
     /// </summary>
-    public static TranslationResult? Inherit(
+    internal static TranslationResult? Inherit(
         TranslationResult previous,
         IReadOnlyList<string> previousSource,
         string newFingerprint,

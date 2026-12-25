@@ -11,6 +11,32 @@ namespace LyricGloss.Tests;
 /// </summary>
 public class TimelineLearnerTests
 {
+    /// <summary>
+    /// 长间奏一开始会把下一句认早一拍（2026-12-24：早了 19 秒，下一拍退回）。记下的那个时刻要跟着作废，
+    /// 不然等它真的开唱时「已经有值就不覆盖」，库里留的就是早 19 秒的那个。
+    /// </summary>
+    [Fact]
+    public void 走早一拍又退回去_那个时刻不算_等它真的开唱再记()
+    {
+        var learner = new TimelineLearner();
+        learner.Reset("FP", 5);
+        void At(int line, double seconds) => learner.Observe(line, TimeSpan.FromSeconds(seconds), TimeSpan.Zero, afterJump: false);
+
+        At(0, 1);
+        At(1, 5);
+        At(2, 118.9);
+        At(1, 119.1);
+        Assert.Equal(1, learner.ObservedCount);
+        At(-1, 119.4);
+        At(2, 138.3);
+        At(3, 142);
+        Assert.Equal([-1, 5_000, 138_300, 142_000, -1], learner.BuildSnapshot());
+
+        // 隔了几秒才往回走（没报出来的跳转、滚动浏览）：原来记的是对的，留着。
+        At(2, 146);
+        Assert.Equal(3, learner.ObservedCount);
+    }
+
     private const int Lines = 6;
 
     private static TimelineLearner New()

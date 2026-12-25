@@ -904,6 +904,43 @@ public class DiscordPresenceTests
         Assert.Equal(DiscordLinkState.Off, DiscordPresenceTiming.Reported(DiscordLinkState.Off, false, false, true));
     }
 
+    /// <summary>暂停满一分钟才撤，接着放当场挂回去，再暂停重新数一分钟。</summary>
+    [Fact]
+    public void 暂停满一分钟就不显示_接着放当场回来()
+    {
+        var pause = new DiscordPauseTimer();
+        Assert.False(pause.Update(playing: true, 500_000));
+
+        Assert.False(pause.Update(playing: false, 500_500));
+        Assert.False(pause.Update(playing: false, 560_499));
+        Assert.True(pause.Update(playing: false, 560_500));
+        Assert.True(pause.Update(playing: false, 9_000_000));
+
+        Assert.False(pause.Update(playing: true, 9_000_500));
+        Assert.False(pause.Hidden);
+        Assert.False(pause.Update(playing: false, 9_001_000));
+        Assert.True(pause.Update(playing: false, 9_061_000));
+
+        // 功能关掉再打开：重新数，不会一打开就什么都不显示。
+        pause.Reset();
+        Assert.False(pause.Hidden);
+        Assert.False(pause.Update(playing: false, 9_062_000));
+    }
+
+    /// <summary>撤掉之后设置页说「没在放歌，不显示」：不能因为有曲目就说「正在连」，也不能只说「已连上」。别的毛病照报。</summary>
+    [Fact]
+    public void 暂停撤掉之后设置页说没在放歌()
+    {
+        static DiscordLinkState Paused(DiscordLinkState state, bool on = true, bool id = true) =>
+            DiscordPresenceTiming.Reported(state, on, id, hasTrack: true, pausedOut: true);
+
+        Assert.Equal(DiscordLinkState.Idle, Paused(DiscordLinkState.Idle));
+        Assert.Equal(DiscordLinkState.Idle, Paused(DiscordLinkState.Connected));
+        Assert.Equal(DiscordLinkState.NoDiscord, Paused(DiscordLinkState.NoDiscord));
+        Assert.Equal(DiscordLinkState.NeedsClientId, Paused(DiscordLinkState.Off, id: false));
+        Assert.Equal(DiscordLinkState.Off, Paused(DiscordLinkState.Off, on: false));
+    }
+
     // ---------------- 工具 ----------------
 
     private static DiscordActivity Activity(string lyric, long start) =>

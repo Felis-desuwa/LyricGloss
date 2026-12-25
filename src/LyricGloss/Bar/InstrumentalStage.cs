@@ -226,6 +226,25 @@ public sealed class InstrumentalStage
         _playing = playing;
     }
 
+    /// <summary>歌词条藏着（见 <c>LyricBarWindow.Sleep</c>）：不画流动封面，连换歌、换配色那一张也不画。</summary>
+    private bool _asleep;
+
+    /// <summary>
+    /// 歌词条藏好了：飞到一半的火星、细线、踩到一半的封面当场收掉 —— 留着的话，过一会儿露出来时会接着演很久以前的那一下。
+    /// </summary>
+    internal void Sleep()
+    {
+        _asleep = true;
+        ClearTransients();
+    }
+
+    /// <summary>歌词条要露出来了：按此刻的封面与配色补一张，不让藏起来之前那一张先闪出来。</summary>
+    internal void Wake()
+    {
+        _asleep = false;
+        RefreshFlow(_backdrop.RenderSize, force: true);
+    }
+
     /// <summary>
     /// 换封面。糊掉的那张图在这里一次算好（24×24 → 128×128，约 1ms），之后每帧只做变换。
     /// </summary>
@@ -366,15 +385,21 @@ public sealed class InstrumentalStage
         _target = false;
         _fade = 0;
         _dim = 1;
+        _bass.Reset();
+        ClearTransients();
+        RefreshFlow(_backdrop.RenderSize, force: true);
+    }
+
+    /// <summary>一下一下的东西（踩、火星、细线）全部收掉。</summary>
+    private void ClearTransients()
+    {
         _punch = 0;
         _punches.Clear();
         _sparks.Clear();
         _rings.Clear();
         _onsets.Reset();
-        _bass.Reset();
         _coverScale.ScaleX = 1;
         _coverScale.ScaleY = 1;
-        RefreshFlow(_backdrop.RenderSize, force: true);
         _halo.InvalidateVisual();
         _sparksView.InvalidateVisual();
     }
@@ -397,6 +422,9 @@ public sealed class InstrumentalStage
     /// </summary>
     private void RefreshFlow(Size size, bool force)
     {
+        // 藏着的时候一张都不画；露出来时 Wake 会补。
+        if (_asleep) return;
+
         var reduced = !AnimationsEnabled();
         var on = _flowAllowed && _flow is not null && _fade > Settled && size.Width > 0 && size.Height > 0;
         if (!on)

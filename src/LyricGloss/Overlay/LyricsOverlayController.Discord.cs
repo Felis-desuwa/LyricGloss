@@ -20,6 +20,7 @@ public sealed partial class LyricsOverlayController
     private readonly AppleCatalogLookup _catalog = new();
     private readonly string _catalogCountry = AppleCatalogLookup.LocalCountry();
     private readonly DiscordLineMemory _discordLine = new();
+    private readonly DiscordPauseTimer _discordPause = new();
 
     private TrackInfo _discordTrack = TrackInfo.Unknown;
     private long _discordTrackSeenAt;
@@ -32,7 +33,7 @@ public sealed partial class LyricsOverlayController
     /// <summary>此刻和 Discord 的连接状况（设置页那一行说明用）。规则见 <see cref="DiscordPresenceTiming.Reported"/>。</summary>
     public DiscordLinkState DiscordState =>
         DiscordPresenceTiming.Reported(
-            _discord.State, _settings.DiscordPresence, _settings.DiscordActive, !_smtc.CurrentTrack.IsEmpty);
+            _discord.State, _settings.DiscordPresence, _settings.DiscordActive, !_smtc.CurrentTrack.IsEmpty, _discordPause.Hidden);
 
     /// <summary>设置改了（开关、应用 ID）：立刻生效，不等下一拍。</summary>
     private void ApplyDiscordSettings()
@@ -42,8 +43,9 @@ public sealed partial class LyricsOverlayController
             _discord.Offer(null);
             _discord.Configure(null);
 
-            // 再打开时按那一刻的曲目从头来（重新等封面、重新查）。
+            // 再打开时按那一刻的曲目从头来（重新等封面、重新查；暂停也重新计时，好看得出开没开成）。
             _discordTrack = TrackInfo.Unknown;
+            _discordPause.Reset();
             return;
         }
 
@@ -70,10 +72,22 @@ public sealed partial class LyricsOverlayController
         if (!_settings.DiscordActive) return;
 
         var now = Environment.TickCount64;
+        var playing = _smtc.IsPlaying;
+        var wasHidden = _discordPause.Hidden;
+        var hidden = _discordPause.Update(playing, now);
+        if (hidden != wasHidden) Log.Write(hidden ? "[Discord] 暂停满一分钟，撤掉状态" : "[Discord] 又在放了，状态挂回去");
+
         var track = _smtc.CurrentTrack;
         if (track.IsEmpty)
         {
             _discordTrack = TrackInfo.Unknown;
+            _discord.Offer(null);
+            return;
+        }
+
+        // 封面查询也一起停：不显示的歌没必要发给 Apple。
+        if (hidden)
+        {
             _discord.Offer(null);
             return;
         }
@@ -89,7 +103,6 @@ public sealed partial class LyricsOverlayController
             _discordCatalogGeneration++;
         }
 
-        var playing = _smtc.IsPlaying;
         var duration = _smtc.Duration;
         var sinceTrack = now - _discordTrackSeenAt;
 

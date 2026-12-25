@@ -35,6 +35,7 @@ public partial class App : Application
     private Forms.ToolStripMenuItem? _overlayModeItem;
     private Forms.ToolStripMenuItem? _barModeItem;
     private Forms.ToolStripMenuItem? _lockBarItem;
+    private Forms.ToolStripMenuItem? _resetBarItem;
     private Forms.ToolStripMenuItem? _hideAppleMusicItem;
     private Forms.ToolStripMenuItem? _showBarItem;
 
@@ -97,6 +98,27 @@ public partial class App : Application
     /// <summary>本进程里上次关设置时停在哪一页。托盘 / 热键打开时回到这里（只记在内存里）。</summary>
     private SettingsPage _lastSettingsPage = SettingsPage.General;
 
+    /// <summary>
+    /// 正在退（用户点了退出，或者 <see cref="ExitAfterError"/>）。这之后再冒出没人接的异常一律按「没法继续」算：
+    /// 放过去的话可能停在「窗口关了一半、托盘还在」的样子。
+    /// </summary>
+    private bool _exiting;
+
+    /// <summary>因为反复出错、救不回来、或者没能起来而退的：收尾做完要告诉用户为什么没了。</summary>
+    private bool _exitedByError;
+
+    /// <summary>Windows 正在注销或关机：这时弹框只会拦住关机。</summary>
+    private bool _sessionEnding;
+
+    /// <summary>OnExit 走完了。<see cref="ExitAfterError"/> 的看门线程等它。</summary>
+    private readonly ManualResetEventSlim _cleanedUp = new(false);
+
+    /// <summary>启动时没读出来的设置文件，隔一会儿再试。读到了就停。</summary>
+    private System.Windows.Threading.DispatcherTimer? _settingsRetry;
+
+    /// <summary>设置文件没读出来期间关过设置窗：开机自启那一步先没写注册表，见 <see cref="OpenSettings"/>。</summary>
+    private bool _autoStartDeferred;
+
     protected override async void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
@@ -126,7 +148,15 @@ public partial class App : Application
             .OfType<System.Reflection.AssemblyInformationalVersionAttribute>()
             .FirstOrDefault()?.InformationalVersion ?? "?";
         Log.Write($"[启动] LyricGloss {version}");
+
+        // 挂在 BeginSession 之后：第二个实例走不到这里，不会往正在运行的那个实例的日志里写。
+        // 托盘图标还没有时出的错一律退出 —— 放过去的话留下的是一个看不见、也关不掉的进程。
+        new ErrorNet(new UnhandledErrorPolicy(), () => _tray is not null && !_exiting, ExitAfterError, () => _parker?.Rescue())
+            .Attach(Dispatcher);
+        SessionEnding += (_, _) => _sessionEnding = true;
+
         _settings = AppSettings.Load();
+        _settings.Recovered += OnSettingsRecovered;
 
         // 日志开关要在读到配置之后立刻生效：晚一步，关掉日志的用户仍会被写进去一批启动日志。
         Log.SetEnabled(_settings.LogEnabled);
@@ -145,6 +175,8 @@ public partial class App : Application
             .LoadOrDefault(System.IO.Path.Combine(AppSettings.Directory, "selectors.json"));
         _desktop = new Win32AppleMusicDesktop(_selectors);
         _parker = new AppleMusicParker(_settings, _desktop);
+        _parker.TakeOverNotPersisted += () => ShowBalloonRarely(ref _lastTakeOverBalloon,
+            "后台托管没接管这次最小化：Apple Music 原来的位置存不进设置文件，怕之后找不回窗口，所以没动它。");
         _barSession = new BarSession(_settings);
 
         // 上次可能是被强杀的（崩溃、断电、任务管理器）。标志还留着就说明
@@ -152,6 +184,13 @@ public partial class App : Application
         // Apple Music 这会儿没在运行的话记成待还原；它比本程序先开、上次是待还原的，在这里收尾。
         if (_settings.AppleMusicHidden) _parker.Restore();
         if (_settings.AppleMusicRestorePending) _parker.TryFinishPendingRestore();
+
+        // 退出时先关窗口、再调 OnExit。关窗时又抛的话 WPF 照样结束消息循环，OnExit 整个被跳过、进程当场没掉 ——
+        // 不管是反复出错退的还是用户点的「退出」，Apple Music 都留在屏幕外。进程的最后一刻再看一眼。
+        AppDomain.CurrentDomain.ProcessExit += (_, _) =>
+        {
+            if (!_cleanedUp.IsSet) Guarded.RunWithin("把 Apple Music 挪回来", 2000, _parker.Rescue);
+        };
 
         SetupTray();
         SetupHotkeys();
@@ -162,6 +201,9 @@ public partial class App : Application
             _controller.StatusChanged += OnStatusChanged;
             _controller.TranslationFailed += OnTranslationFailed;
 
+            // 运行途中读到缓存库里有坏的内容：不说的话，用户只看到听过的歌又在重新翻译。
+            _controller.CacheTrouble += text => ShowBalloon(text, Forms.ToolTipIcon.Warning);
+
             ApplyDisplayMode();
             ScheduleStructureNotice();
 
@@ -171,22 +213,156 @@ public partial class App : Application
                 OnCustodyHiddenChanged);
             _custodian.Start();
 
-            // 总开关落了盘：上次关掉之后，这次启动什么都不会出现，原来也没有任何提示 ——
-            // 看上去就是「程序坏了」。每次启动都说一次（它关着本身就是要人记得的状态）。
-            if (!_settings.Enabled)
-            {
-                Log.Write("[启动] 「显示译文」是关着的");
-                ShowBalloon("「显示译文」现在是关着的，歌词条和译文都不会出现。右键托盘图标，勾上「显示译文」即可打开。",
-                    Forms.ToolTipIcon.Info);
-            }
+            ShowStartupNotices(
+                problems: [_settings.Report.Notice(_settings.StoredAt), _controller.CacheNotice],
+                // 总开关落了盘：上次关掉之后，这次启动什么都不会出现，原来也没有任何提示 ——
+                // 看上去就是「程序坏了」。每次启动都说一次（它关着本身就是要人记得的状态）。
+                reminder: _settings.Enabled ? null : "「显示译文」现在是关着的，歌词条和译文都不会出现。右键托盘图标，勾上「显示译文」即可打开。");
+            WatchProtectedSettings();
 
             await _controller.StartAsync();
         }
         catch (Exception ex)
         {
-            Log.Write($"[启动] 失败：{ex.GetType().Name} {ex.Message}");
-            ShowBalloon($"启动失败：{ex.Message}", Forms.ToolTipIcon.Error);
+            // 异常消息只给用户看，不进日志（里面可能有任何东西），所以不走会记日志的 ShowStartupNotices。
+            // 设置文件出的事一起说：气泡是后一条顶掉前一条的。
+            Log.Write($"[启动] 失败：{ExceptionDigest.Describe(ex)}");
+            ShowBalloon(
+                StartupNotices.Compose($"启动失败：{ex.Message}", _settings.Report.Notice(_settings.StoredAt))!,
+                Forms.ToolTipIcon.Error);
+            WatchProtectedSettings();
         }
+    }
+
+    /// <summary>
+    /// 启动后要跟用户说的几件事，合成一条气泡（分开弹的话后一条顶掉前一条）。空的跳过。
+    /// 放不下的只进日志，所以每一条都先记一行 —— 传进来的话里别带歌名、歌词、异常消息。
+    /// </summary>
+    /// <param name="problems">出了什么事（设置文件坏了、数据库重建过……），要紧的放前面。</param>
+    /// <param name="reminder">只是提醒一句，排在最后。</param>
+    private void ShowStartupNotices(IReadOnlyList<string?> problems, string? reminder)
+    {
+        string?[] all = [.. problems, reminder];
+        foreach (var message in all)
+        {
+            if (!string.IsNullOrWhiteSpace(message)) Log.Write($"[启动] 提示：{message}");
+        }
+
+        if (StartupNotices.Compose(all) is not { } text) return;
+        ShowBalloon(text, problems.Any(p => !string.IsNullOrWhiteSpace(p)) ? Forms.ToolTipIcon.Warning : Forms.ToolTipIcon.Info);
+    }
+
+    // ==================== 设置文件 ====================
+
+    /// <summary>
+    /// 启动时设置文件没读出来：隔 5 秒再看一次，读到了就停。
+    /// 每次只是打开一下文件；一直读不出来也就一直这么看着（占着它的多半是同步软件或杀毒，早晚会松手）。
+    /// </summary>
+    private void WatchProtectedSettings()
+    {
+        if (!_settings.IsDiskProtected) return;
+
+        if (_settingsRetry is null)
+        {
+            _settingsRetry = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
+            _settingsRetry.Tick += ErrorNet.Steady(() =>
+            {
+                if (_settings.TryRecover()) _settingsRetry.Stop();
+            });
+        }
+
+        _settingsRetry.Start();
+    }
+
+    /// <summary>
+    /// 换回了盘上那份设置。在存盘 / 重读的那条线程上、内容刚换完时调，所以先记下此刻的样子，再排到界面线程上对齐。
+    /// </summary>
+    private void OnSettingsRecovered()
+    {
+        // 盘上写着「藏着」= 上次被强杀时留在屏幕外的，这次启动还没来得及还。
+        // 必须在这里看：排到界面线程上时，用户可能刚点了「藏起来」，那一次是真要藏。
+        var leftover = _settings.AppleMusicHidden;
+        Dispatcher.BeginInvoke(() => ApplyRecoveredSettings(leftover));
+    }
+
+    private void ApplyRecoveredSettings(bool appleMusicLeftOutside)
+    {
+        if (_exiting) return;
+
+        Log.SetEnabled(_settings.LogEnabled);
+
+        // 和启动时一样：先把窗口拿回来，再说别的。
+        if (appleMusicLeftOutside) _parker?.Restore();
+        if (_settings.AppleMusicRestorePending) _parker?.TryFinishPendingRestore();
+
+        SetupHotkeys();
+        if (_enabledItem is not null && _enabledItem.Checked != _settings.Enabled) SetEnabled(_settings.Enabled, "设置文件恢复");
+        SyncTrayCheck(_hideAppleMusicItem, _settings.AppleMusicHidden);
+
+        // 歌词条这会儿若开着，用的是默认位置。
+        _bar?.RestoreGeometry(_settings);
+        _modeSource = "设置文件恢复";
+        try
+        {
+            ApplyDisplayMode();
+        }
+        finally
+        {
+            _modeSource = null;
+        }
+
+        _controller?.RefreshBarStyle();
+        if (!_settings.Enabled) _overlay?.HideOverlay();
+
+        if (_autoStartDeferred)
+        {
+            _autoStartDeferred = false;
+            SettingsWindow.AutoStartWriter(_settings.StartWithWindows);
+        }
+
+        ShowBalloon(_settings.Report.RecoveredNotice(_settings.StoredAt),
+            _settings.Report.Problem == SettingsProblem.None ? Forms.ToolTipIcon.Info : Forms.ToolTipIcon.Warning);
+    }
+
+    /// <summary>用户改了设置：存盘，没存上要说一声（不说的话他重启之后才发现白改了）。</summary>
+    private void SaveUserChange()
+    {
+        if (_settings.Save()) return;
+
+        ShowBalloonRarely(ref _lastSaveFailureBalloon, _settings.SaveFailureNotice);
+
+        // 以为没了的设置文件又出现、一时还读不出来的话，得接着看着它（平时启动时读得出来，这一步什么都不做）。
+        WatchProtectedSettings();
+    }
+
+    private long _lastSaveFailureBalloon = -BalloonGapMs;
+    private long _lastTakeOverBalloon = -BalloonGapMs;
+
+    // ==================== 出错退出 ====================
+
+    /// <summary>
+    /// 反复出错、或者救不回来：收尾退出。收尾走正常的 <see cref="OnExit"/>（Apple Music 在那里还原）。
+    ///
+    /// 收尾里要停采集线程、放声音捕获、关数据库，哪一步都可能卡住不返回，那时进程半死不活地挂着、Apple Music 还在屏幕外。
+    /// 所以另起一条线程看着：到时间还没收完就挪回窗口、直接结束进程。
+    /// （关窗口时又抛一次、OnExit 整个被跳过的那种不归它管：进程当场就没了，由 ProcessExit 那一处接着。）
+    /// </summary>
+    private void ExitAfterError()
+    {
+        _exiting = true;
+        _exitedByError = true;
+        _exitSource = "没法继续的错误";
+
+        new Thread(() =>
+        {
+            if (_cleanedUp.Wait(TimeSpan.FromSeconds(15))) return;
+
+            Guarded.Run("把 Apple Music 挪回来", () => _parker?.Rescue());
+            Log.Write("[异常] 收尾没走完，直接结束进程");
+            Environment.Exit(1);
+        }) { IsBackground = true, Name = "LyricGloss.ExitWatch" }.Start();
+
+        Shutdown(1);
     }
 
     /// <summary>
@@ -235,6 +411,9 @@ public partial class App : Application
                 ParkOutcome.MoveFailed when _settings.AppleMusicHidden =>
                     "没能把 Apple Music 挪走，标志先留着：退出或者再点一次都会把它拿回来。",
                 ParkOutcome.NoWindow => "没藏成：没找到 Apple Music 的主窗口。",
+                ParkOutcome.NotPersisted =>
+                    "没藏成：Apple Music 原来的位置存不进设置文件，怕之后找不回窗口，所以没动它。"
+                    + $"看看 {SettingsReport.Display(_settings.StoredAt)} 是不是只读、被别的程序占着，或者磁盘满了。",
                 _ => "没藏成：读不到或挪不动 Apple Music 的窗口。",
             };
 
@@ -358,7 +537,8 @@ public partial class App : Application
         {
             var source = _enabledSource ?? "托盘";
             _settings.Enabled = _enabledItem.Checked;
-            _settings.Save();
+            SaveUserChange();
+            _settingsWindow?.SyncFromSettings();
             Log.Write($"[操作] 显示译文 → {(_settings.Enabled ? "开" : "关")}（来源：{source}）");
 
             if (!_settings.Enabled)
@@ -416,6 +596,21 @@ public partial class App : Application
         };
         menu.Items.Add(_lockBarItem);
 
+        // 歌词条跑到看不见的地方时（换了屏幕、改了缩放），自己是拖不回来的，入口必须在它外面。
+        _resetBarItem = new Forms.ToolStripMenuItem("把歌词条移回右下角")
+        {
+            Enabled = _settings.DisplayMode == DisplayMode.Bar,
+        };
+        _resetBarItem.Click += (_, _) =>
+        {
+            Log.Write("[操作] 歌词条移回右下角（来源：托盘）");
+
+            // 会触发 GeometryChanged → SaveBarGeometry，不用另外存。
+            _bar?.ResetPosition();
+            RevealBar("托盘");
+        };
+        menu.Items.Add(_resetBarItem);
+
         // 「假关闭」：把 Apple Music 挪到屏幕外，人看不见，但它照常渲染歌词页 ——
         // 于是歌词条能继续走**实时**来源，而不是退回按时间轴推算。
         // 这一项是把窗口拿回来的**主要**入口，所以它必须一直在托盘里看得见。
@@ -458,6 +653,7 @@ public partial class App : Application
         exitItem.Click += (_, _) =>
         {
             _exitSource = "托盘";
+            _exiting = true;
             Shutdown();
         };
         menu.Items.Add(exitItem);
@@ -654,6 +850,13 @@ public partial class App : Application
             return;
         }
 
+        // 设置文件启动时没读出来：开窗前再试一次，别让用户对着一屏默认值以为设置全丢了。
+        if (!_settings.TryRecover())
+        {
+            ShowBalloon("设置文件还读不出来，这里显示的是默认值。你改过的项会先记着，等它能读了一起存进去，没改的不动。",
+                Forms.ToolTipIcon.Warning);
+        }
+
         var window = new SettingsWindow(
             _settings,
             ReapplyHotkeys,
@@ -665,6 +868,17 @@ public partial class App : Application
             () => _controller?.DiscordState ?? LyricGloss.Core.Discord.DiscordLinkState.Off);
         window.Navigate(page ?? _lastSettingsPage);
 
+        // 没读出来期间窗口里「开机自动启动」是默认的「关」，关窗时照它写注册表会把用户真实的自启项删掉。
+        // 先不写，等换回盘上那份再按最后的结果写一次（ApplyRecoveredSettings）。
+        var autoStartWriter = SettingsWindow.AutoStartWriter;
+        if (_settings.IsDiskProtected)
+        {
+            _autoStartDeferred = true;
+            SettingsWindow.AutoStartWriter = _ => { };
+        }
+
+        // 窗口每改一处就把所有控件的值写回配置，所以开着的时候不许换成盘上那份。
+        _settings.HoldRecovery = true;
         _settingsWindow = window;
         try
         {
@@ -674,9 +888,11 @@ public partial class App : Application
         {
             _settingsWindow = null;
             _lastSettingsPage = window.CurrentPage;
+            _settings.HoldRecovery = false;
+            SettingsWindow.AutoStartWriter = autoStartWriter;
         }
 
-        _settings.Save();
+        SaveUserChange();
 
         // 设置里改了快捷键，关窗时再落一次 —— 窗口内每次改动也会即时重注册，
         // 这一下是兜底（比如用户改完直接点了 X）。
@@ -709,7 +925,7 @@ public partial class App : Application
         }
 
         _settings.DisplayMode = mode;
-        _settings.Save();
+        SaveUserChange();
 
         // 「拿回 Apple Music」与托盘那两项的勾选 / 可用状态都在 ApplyDisplayMode 里统一做。
         // 原本这里各做一遍，于是从设置界面切模式（它直接回调 ApplyDisplayMode）那条路上
@@ -723,6 +939,8 @@ public partial class App : Application
         {
             _modeSource = null;
         }
+
+        _settingsWindow?.SyncFromSettings();
     }
 
     /// <summary>
@@ -755,6 +973,7 @@ public partial class App : Application
         if (_overlayModeItem is not null) _overlayModeItem.Checked = !wantBar;
         if (_barModeItem is not null) _barModeItem.Checked = wantBar;
         if (_lockBarItem is not null) _lockBarItem.Enabled = wantBar;
+        if (_resetBarItem is not null) _resetBarItem.Enabled = wantBar;
         SyncBarSessionUi();
 
         // 这两项只有歌词条模式下才有意义，叠加层模式要一并灰掉 ——
@@ -903,7 +1122,8 @@ public partial class App : Application
     {
         if (_bar is null) return;
 
-        SaveBarGeometry();
+        // 这里不存位置：拖过、拉过的当场就存了（GeometryChanged），拖到一半被关掉的由窗口自己在关的时候补存。
+        // 原来多存这一次，存盘途中换回盘上那份设置时（见 AppSettings.Save），旧窗口的默认位置会把刚读回来的盖掉。
         _bar.Close();
         _bar = null;
     }
@@ -940,10 +1160,11 @@ public partial class App : Application
         }
 
         _settings.BarLocked = locked;
-        _settings.Save();
+        SaveUserChange();
         _bar?.ApplyLock(locked);
 
         SyncTrayCheck(_lockBarItem, locked);
+        _settingsWindow?.SyncFromSettings();
     }
 
     /// <summary>
@@ -1004,23 +1225,28 @@ public partial class App : Application
         _tray.Text = text.Length > 62 ? text[..62] : text;
     }
 
-    /// <summary>上一次「翻译失败」气泡的时刻：后端挂着时每换一首都会失败一次，不限频就是每首歌弹一个。</summary>
-    private const long TranslationFailureBalloonGapMs = 10 * 60 * 1000;
+    /// <summary>同一种坏消息的气泡隔多久才再弹：后端挂着时每换一首都会失败一次，不限频就是每首歌弹一个。</summary>
+    private const long BalloonGapMs = 10 * 60 * 1000;
 
     /// <summary>
     /// 初值取「一个间隔之前」而不是 long.MinValue：后者让 now − last 溢出成负数，第一次就被当成「刚弹过」。
     /// </summary>
-    private long _lastTranslationFailureBalloon = -TranslationFailureBalloonGapMs;
+    private long _lastTranslationFailureBalloon = -BalloonGapMs;
 
     private void OnTranslationFailed(string reason)
     {
-        var now = Environment.TickCount64;
-        if (now - _lastTranslationFailureBalloon < TranslationFailureBalloonGapMs) return;
-        _lastTranslationFailureBalloon = now;
-
         var hint = _settings.Engine == TranslationEngine.Ollama ? string.Empty : "可在设置 → 翻译里换个模型、换一家，或换回本机 Ollama。";
-        ShowBalloon($"这首没拿到译文：{reason}。先只显示原文，点「重译当前曲」或下次播放会再试。{hint}",
-            Forms.ToolTipIcon.Warning);
+        ShowBalloonRarely(ref _lastTranslationFailureBalloon,
+            $"这首没拿到译文：{reason}。先只显示原文，点「重译当前曲」或下次播放会再试。{hint}");
+    }
+
+    private void ShowBalloonRarely(ref long last, string message)
+    {
+        var now = Environment.TickCount64;
+        if (now - last < BalloonGapMs) return;
+
+        last = now;
+        ShowBalloon(message, Forms.ToolTipIcon.Warning);
     }
 
     private void ShowBalloon(string message, Forms.ToolTipIcon icon)
@@ -1046,28 +1272,55 @@ public partial class App : Application
             return;
         }
 
+        _exiting = true;
+        _settingsRetry?.Stop();
         Log.Write($"[操作] 退出（来源：{_exitSource ?? "系统"}）");
+
+        // 每一步各自兜住：出错退出时某一步很可能还会再抛，不能因为它后面的就都不做了。
 
         // 先让托管器还窗口：它还成最小化（用户最后一次对它的操作就是最小化），
         // 而且要先摘掉它的钩子 —— 不然那一下最小化又会被自己拦下来。
-        _custodian?.Dispose();
+        Guarded.Run("停掉托管", () => _custodian?.Dispose());
 
         // 退出前把 Apple Music 拿回来。留下一个找不回来的窗口是这一整套里
         // 最不能接受的失败 —— 用户甚至不会想到是这个程序干的。
         // Apple Music 已经关了的话记成待还原：它下次启动若落在屏幕外，本程序认到它时拉回来。
-        if (_settings.AppleMusicHidden) _parker?.Restore();
-
-        DestroyBar();
-        _controller?.Dispose();
-
-        if (_tray is not null)
+        Guarded.Run("拿回 Apple Music", () =>
         {
+            if (_settings.AppleMusicHidden) _parker?.Restore();
+        });
+
+        Guarded.Run("关掉歌词条", DestroyBar);
+
+        // 上一次存盘时文件恰好被占着的话，那次改动（比如刚拖完的位置）还只在内存里。
+        Guarded.Run("补存设置", () =>
+        {
+            if (_settings.HasUnsaved) _settings.Save();
+        });
+        Guarded.Run("停掉采集", () => _controller?.Dispose());
+        Guarded.Run("撤掉托盘图标", () =>
+        {
+            if (_tray is null) return;
             _tray.Visible = false;
             _tray.Dispose();
-        }
+        });
 
-        _instanceMutex?.ReleaseMutex();
-        _instanceMutex?.Dispose();
+        Guarded.Run("放开单实例锁", () =>
+        {
+            _instanceMutex?.ReleaseMutex();
+            _instanceMutex?.Dispose();
+        });
+
+        _cleanedUp.Set();
+
+        // 放在最后：这时什么都收拾完了，用户看着这句话的时候就可以重新打开程序。
+        if (_exitedByError && !_sessionEnding)
+        {
+            Guarded.Run("说明为什么退出", () => MessageBox.Show(
+                "LyricGloss 出了没法继续的错误，已经自己退出了。可以重新打开试试。\n\n"
+                + $"还是这样的话，日志在：\n{Log.Path}",
+                "LyricGloss", MessageBoxButton.OK, MessageBoxImage.Error));
+        }
 
         base.OnExit(e);
     }

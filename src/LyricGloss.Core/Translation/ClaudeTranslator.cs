@@ -44,7 +44,7 @@ public sealed class ClaudeTranslator(
 
     protected override StreamProgress Read(JsonElement chunk, StreamState state)
     {
-        switch (Text(chunk, "type"))
+        switch (JsonFields.Text(chunk, "type"))
         {
             // 只说明收到了，还没开始生成。输入 token 数在这里。
             case "message_start":
@@ -52,14 +52,14 @@ public sealed class ClaudeTranslator(
                 return StreamProgress.None;
 
             case "content_block_start":
-                return chunk.TryGetProperty("content_block", out var block) && Text(block, "type").Contains("thinking")
+                return chunk.TryGetProperty("content_block", out var block) && JsonFields.Text(block, "type").Contains("thinking")
                     ? StreamProgress.Thinking
                     : StreamProgress.Text;
 
             case "content_block_delta":
                 if (!chunk.TryGetProperty("delta", out var delta)) return StreamProgress.None;
-                if (Text(delta, "type") != "text_delta") return StreamProgress.Thinking;
-                state.Content.Append(Text(delta, "text"));
+                if (JsonFields.Text(delta, "type") != "text_delta") return StreamProgress.Thinking;
+                state.Content.Append(JsonFields.Text(delta, "text"));
                 return StreamProgress.Text;
 
             case "content_block_stop":
@@ -67,7 +67,7 @@ public sealed class ClaudeTranslator(
 
             case "message_delta":
                 AddUsage(chunk, state);
-                if (chunk.TryGetProperty("delta", out var end) && Text(end, "stop_reason") == "refusal") state.Refused = true;
+                if (chunk.TryGetProperty("delta", out var end) && JsonFields.Text(end, "stop_reason") == "refusal") state.Refused = true;
                 return StreamProgress.Text;
 
             case "message_stop":
@@ -82,21 +82,12 @@ public sealed class ClaudeTranslator(
     /// <summary>两处的计数都是累计值，后来的盖掉前面的；命中缓存的输入另外列，一起算进输入。</summary>
     private static void AddUsage(JsonElement holder, StreamState state)
     {
-        if (!holder.TryGetProperty("usage", out var usage) || usage.ValueKind != JsonValueKind.Object) return;
+        if (holder.ValueKind != JsonValueKind.Object || !holder.TryGetProperty("usage", out var usage)) return;
 
-        var input = Count(usage, "input_tokens") + Count(usage, "cache_creation_input_tokens")
-                                                 + Count(usage, "cache_read_input_tokens");
-        var output = Count(usage, "output_tokens");
+        var input = JsonFields.Count(usage, "input_tokens") + JsonFields.Count(usage, "cache_creation_input_tokens")
+                                                            + JsonFields.Count(usage, "cache_read_input_tokens");
+        var output = JsonFields.Count(usage, "output_tokens");
         state.Usage = new TokenUsage(
             Math.Max(state.Usage.PromptTokens, input), Math.Max(state.Usage.CompletionTokens, output));
     }
-
-    private static string Text(JsonElement element, string name) =>
-        element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String
-            ? value.GetString() ?? string.Empty
-            : string.Empty;
-
-    private static long Count(JsonElement element, string name) =>
-        element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number
-                                                    && value.TryGetInt64(out var count) ? count : 0;
 }

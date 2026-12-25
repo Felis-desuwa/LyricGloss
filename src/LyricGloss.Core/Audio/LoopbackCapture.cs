@@ -100,6 +100,7 @@ public sealed class LoopbackCapture : IDisposable
     private long _discontinuities;
     private long _silentSince = -1;
     private int _processFailures;
+    private readonly LoopbackCrashes _crashes = new();
     private bool _processGivenUp;
     private LoopbackTarget _target = LoopbackTarget.SystemMix("还没开始");
 
@@ -255,10 +256,18 @@ public sealed class LoopbackCapture : IDisposable
             var watch = new LoopbackTargetWatch(target, canRetarget, Environment.TickCount64);
             Pump(opened, token, watch, drops, targetProcess);
         }
-        catch (Exception ex) when (ex is COMException or InvalidCastException or NotSupportedException
-                                       or PlatformNotSupportedException or ArgumentException)
+        catch (Exception ex) when (!UnhandledErrorPolicy.IsFatal(ex))
         {
-            Log.Write($"[频谱] 捕获异常：{ex.GetType().Name} {ex.Message}");
+            // 这条线程上漏出去一个，没的是整个进程，而这里最坏只该是柱子不动。原来按类型列名单，
+            // 漏掉的（空引用、越界、Win32Exception……）照样带走程序。真正致命的不拦。
+            Log.WriteDeduped("[频谱]", $"捕获异常：{ExceptionDigest.Describe(ex)}");
+
+            // 起来之后才出错的，Ensure 下一拍会重开；一开就错的话是每拍建一次线程、开一次 COM、记一行。
+            if (started && !token.IsCancellationRequested && _crashes.GiveUpAfter(Environment.TickCount64 - startedAt))
+            {
+                Failed = true;
+                Log.Write($"[频谱] 连着 {LoopbackCrashes.Limit} 次一开就出错，这次运行里不再捕获");
+            }
         }
         finally
         {
@@ -280,13 +289,14 @@ public sealed class LoopbackCapture : IDisposable
                 if (ReferenceEquals(_thread, Thread.CurrentThread)) _thread = null;
             }
 
+            // 从这里往下是收尾，同样不许漏：上面那个 catch 管不到 finally 里抛的。
             if (started && opened is not null)
             {
                 try
                 {
                     opened.Client.Stop();
                 }
-                catch (COMException)
+                catch (Exception ex) when (!UnhandledErrorPolicy.IsFatal(ex))
                 {
                     // 设备已经拔了。
                 }
@@ -297,8 +307,11 @@ public sealed class LoopbackCapture : IDisposable
                 Log.Write($"[频谱] 按进程捕获 这段 {(Environment.TickCount64 - startedAt) / 1000} 秒丢样本 {drops.Gaps} 次共 {drops.LostMs:F0}ms");
             }
 
-            targetProcess?.Dispose();
-            opened?.Dispose();
+            Guarded.Run("放掉环回捕获", () =>
+            {
+                targetProcess?.Dispose();
+                opened?.Dispose();
+            });
         }
     }
 

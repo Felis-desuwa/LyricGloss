@@ -36,6 +36,39 @@ public class LanguageDetectTests
         Assert.All(result, d => Assert.Equal(LineDisposition.Translate, d));
     }
 
+    /// <summary>
+    /// 中文歌里夹一两行带假名区字符的：人名里的「・」、拖长音的「ー」、一句「你の名字」。
+    /// 原来一个字符就让整首汉字行都送出去翻译，模型照提示词全回空串，用户看到的是「翻译失败、换个模型」。
+    /// </summary>
+    [Theory]
+    [InlineData("约翰・史密斯说", LineDisposition.AlreadyChinese)]
+    [InlineData("啦ー啦ー我在唱", LineDisposition.AlreadyChinese)]
+    [InlineData("啦ーーーー", LineDisposition.AlreadyChinese)]
+    [InlineData("你の名字叫什么", LineDisposition.Translate)]   // 只送这一行
+    public void 中文歌夹一行带假名区字符的_不当成日文歌(string odd, LineDisposition expected)
+    {
+        var lines = Enumerable.Range(0, 20).Select(i => i == 7 ? odd : $"今天走过第{(char)('一' + i)}条街").ToArray();
+        var result = LanguageDetect.Analyze(lines);
+
+        Assert.Equal(expected, result[7]);
+        Assert.All(result.Where((_, i) => i != 7), d => Assert.Equal(LineDisposition.AlreadyChinese, d));
+    }
+
+    [Fact]
+    public void 大半是英文的日文歌_纯汉字行仍算日文()
+    {
+        // 比的是有汉字或假名的行，不是总行数：拿总行数当分母的话这首的「永遠」会被当成中文。
+        string[] lines = [.. Enumerable.Repeat("walking down the empty street", 30), "きみのこと", "永遠"];
+        Assert.Equal(LineDisposition.Translate, LanguageDetect.Analyze(lines)[^1]);
+    }
+
+    [Fact]
+    public void 只有长音号的一行没有要翻的()
+    {
+        Assert.Equal(LineDisposition.NoContent, LanguageDetect.Analyze(["ーーー", "きみ"])[0]);
+        Assert.Equal(LineDisposition.Translate, LanguageDetect.Analyze(["ｱｲｼﾃﾙ"])[0]);
+    }
+
     [Fact]
     public void 中文歌中的纯汉字行判定为中文()
     {

@@ -70,9 +70,12 @@ public sealed record TimelineComposition(
 /// 补的是每一行自己的时刻，不是在两个锚点之间插值，<see cref="TimelineIndex.Locate"/> 的语义不变。
 /// </para>
 /// <para>
-/// <b>TTML 只能把换行往后推，不能往前拉。</b>这首自己有 ≥ <see cref="MinVetoPairs"/> 对时，
-/// 比「TTML + 这首的常量」**早**超过 <see cref="VetoEarlyMs"/> 的学到锚点会被否决（当成空洞再按上面的规则补）：
-/// 本机那个早 25 秒的锚点就是这么挡住的。晚的那一侧不否决 —— TTML 自己也会错
+/// <b>TTML 只能把换行往后推，不能往前拉。</b>比「TTML + 这首的常量」**早**超过 <see cref="VetoEarlyMs"/> 的学到锚点
+/// 会被否决（当成空洞再按上面的规则补）：本机那个早 25 秒的锚点就是这么挡住的。
+/// 这首的常量最多只信到比全局早 <see cref="MaxSongDriftMs"/>，而且否决排在「只留不倒挂的」之前：
+/// 认错行的那几遍会连着记错一串（2026-12-24 本机 166 首里 11 首、57 行，早 5–50 秒），错的占多数时中位数就是错的，
+/// 不倒挂的最长一串也是错的那串 —— 拿它们当尺子，对的反倒被剔掉。
+/// 晚的那一侧不否决 —— TTML 自己也会错
 /// （本机一首第 0 行 begin 写着 0、学到的是 17 秒），按 TTML 改早就是抢跑；晚只是滞后。
 /// </para>
 /// </summary>
@@ -91,11 +94,10 @@ public static class TimelineSynthesis
     public const int MinSongPairs = 3;
 
     /// <summary>
-    /// 否决早得离谱的锚点前，这首自己至少要有这么多对。与 <see cref="MinSongPairs"/> 相同：
-    /// 否决只会让换行变晚（被否决的值比「TTML + 本首常量」早 3 秒以上，补上去的值不会比它早），
-    /// 中位数不稳也只会错在晚的那一侧。第一版定的是 5，本机那把尺子上剩下一首 4 对的歌还早着 3.7 秒。
+    /// 否决时，这首自己的常量最多比全局早这么多，再早就不信它。本机没认错过行的歌，每首的常量在全局 −850 ~ +1470 ms 之内。
+    /// 对数不够、没有自己的常量时直接拿全局的当尺子 —— 否决只会让换行变晚，尺子不准也只错在晚的那一侧。
     /// </summary>
-    public const int MinVetoPairs = 3;
+    public const long MaxSongDriftMs = 1500;
 
     /// <summary>比「TTML + 这首的常量」早超过这么多就否决。与 <c>--chorus-eval</c> 那把尺子的离群门槛同一个数。</summary>
     public const long VetoEarlyMs = 3000;
@@ -122,16 +124,16 @@ public static class TimelineSynthesis
     {
         if (lineCount <= 0) return new TimelineComposition([], [], 0, 0, 0, 0, false, 0, false);
 
-        long[] table;
+        var table = new long[lineCount];
+        Array.Fill(table, -1L);
         if (learned is not null && learned.Count == lineCount)
         {
-            table = TimelineOffsets.KeepLongestNonDecreasing(learned);
+            for (var i = 0; i < lineCount; i++) table[i] = learned[i];
         }
-        else
-        {
-            table = new long[lineCount];
-            Array.Fill(table, -1L);
-        }
+
+        var timed = structure is not null && structure.IsLineTimed && structure.LineCount == lineCount;
+        var vetoed = timed ? VetoTooEarly(table, structure!.Begins, calibration.CenterMs) : 0;
+        table = TimelineOffsets.KeepLongestNonDecreasing(table);
 
         var basis = new AnchorBasis[lineCount];
         var learnedCount = 0;
@@ -142,34 +144,15 @@ public static class TimelineSynthesis
             learnedCount++;
         }
 
-        if (structure is null || !structure.IsLineTimed || structure.LineCount != lineCount)
+        if (!timed)
         {
             return new TimelineComposition(table, basis, learnedCount, 0, 0, 0, false, 0, false);
         }
 
-        var begins = structure.Begins;
-        var diffs = new List<long>();
-        for (var i = 0; i < lineCount; i++)
-        {
-            if (table[i] >= 0 && Usable(begins[i])) diffs.Add(table[i] - begins[i]);
-        }
-
+        // 补洞用的常量按否决之后剩下的算：错的那一串不许把它带偏。
+        var begins = structure!.Begins;
+        var diffs = Differences(table, begins);
         long? songMedian = diffs.Count >= MinSongPairs ? Median(diffs) : null;
-
-        var vetoed = 0;
-        if (songMedian is { } median && diffs.Count >= MinVetoPairs)
-        {
-            for (var i = 0; i < lineCount; i++)
-            {
-                if (table[i] < 0 || !Usable(begins[i])) continue;
-                if (table[i] - (begins[i] + median) >= -VetoEarlyMs) continue;
-
-                table[i] = -1;
-                basis[i] = AnchorBasis.None;
-                learnedCount--;
-                vetoed++;
-            }
-        }
 
         var center = Math.Max(songMedian ?? calibration.CenterMs, calibration.CenterMs);
         var offset = center + marginMs;
@@ -238,13 +221,34 @@ public static class TimelineSynthesis
     {
         if (learned.Count != begins.Count) return null;
 
+        var diffs = Differences(learned, begins);
+        return diffs.Count >= MinSongPairs ? Median(diffs) : null;
+    }
+
+    private static List<long> Differences(IReadOnlyList<long> learned, IReadOnlyList<long> begins)
+    {
         var diffs = new List<long>();
         for (var i = 0; i < learned.Count; i++)
         {
             if (learned[i] >= 0 && Usable(begins[i])) diffs.Add(learned[i] - begins[i]);
         }
 
-        return diffs.Count >= MinSongPairs ? Median(diffs) : null;
+        return diffs;
+    }
+
+    /// <summary>把早得离谱的学到锚点清成「没有」，返回清了几个。</summary>
+    private static int VetoTooEarly(long[] table, IReadOnlyList<long> begins, long globalCenterMs)
+    {
+        var trusted = Math.Max(SongMedian(table, begins) ?? globalCenterMs, globalCenterMs - MaxSongDriftMs);
+        var vetoed = 0;
+        for (var i = 0; i < table.Length; i++)
+        {
+            if (table[i] < 0 || !Usable(begins[i]) || table[i] - (begins[i] + trusted) >= -VetoEarlyMs) continue;
+            table[i] = -1;
+            vetoed++;
+        }
+
+        return vetoed;
     }
 
     /// <summary>

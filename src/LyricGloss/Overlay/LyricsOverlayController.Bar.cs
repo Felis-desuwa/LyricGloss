@@ -112,7 +112,10 @@ public sealed partial class LyricsOverlayController
     private BitmapSource? _coverImage;
 
     /// <summary>
-    /// 本进程里已经归档过的指纹 → 当时写进去的时长。归档内容不会变，同一份没必要反复写库。
+    /// 本进程里已经归档过的每一对（曲目, 指纹）→ 当时写进去的时长。归档内容不会变，同一份没必要反复写库。
+    ///
+    /// 键见 <see cref="TrackLyricPairing.KeyFor"/>，**不能只用指纹**：只按指纹时，换歌那一瞬存到错的歌名下一次，
+    /// 轮到对的歌名就被当成「归档过了」，那首歌自己名下永远没有档案。
     ///
     /// 记住时长是因为它**可能当时还没到手**：换歌后 SMTC 的曲目与时间轴不同步，
     /// 有一两秒 `Duration` 是 0。那一刻落盘的档案会永久丢掉版本判据 ——
@@ -135,13 +138,16 @@ public sealed partial class LyricsOverlayController
     private static readonly TimeSpan TouchThrottle = TimeSpan.FromMinutes(1);
 
     /// <summary>
-    /// 上一次真的写过 <c>last_live_at</c> 的指纹与时刻。见 <see cref="TouchThrottle"/>。
+    /// 上一次真的写过 <c>last_live_at</c> 的那一对（曲目, 指纹）与时刻。见 <see cref="TouchThrottle"/>。
     ///
     /// 指纹是键的一部分，所以**换宿主那一刻不受节流限制、立刻写** ——
     /// 主窗口与迷你播放器之间切换正是这个判据要记的那个事件，压掉它就等于压掉了判据本身。
     /// </summary>
-    private string _touchedFingerprint = string.Empty;
+    private string _touchedPair = string.Empty;
     private DateTimeOffset _touchedAt;
+
+    /// <summary>上一次归档没写进去：到这个时刻再试。每一拍都会来归档，写不进去的库不能每拍都写一遍。</summary>
+    private DateTimeOffset _archiveRetryAt;
 
     /// <summary>
     /// 从实时掉到推算的那一瞬间，不许退回上一行。
@@ -215,7 +221,8 @@ public sealed partial class LyricsOverlayController
     private void InitializeBar()
     {
         // 「用段落标注里的时刻补时间轴」只在「读取 Apple Music 的段落标注」也开着时生效：后者关着时库里存着的结构也不用。
-        _offline = new OfflineLyricSource(_cache, () => _settings.ReadAppleLyricCache && _settings.BarAppleLineTiming);
+        _offline = new OfflineLyricSource(
+            _cache, () => _settings.ReadAppleLyricCache && _settings.BarAppleLineTiming, guard: _store);
         _appleStructure = new AppleStructureSource(_cache, () => _settings.ReadAppleLyricCache);
         _rubyReadsAppleCache = _settings.ReadAppleLyricCache;
 
@@ -240,7 +247,7 @@ public sealed partial class LyricsOverlayController
         {
             Interval = BarTickInterval,
         };
-        _barTimer.Tick += (_, _) => PresentBarOffline();
+        _barTimer.Tick += ErrorNet.Steady(PresentBarOffline);
     }
 
     private bool IsBarMode => _settings.DisplayMode == DisplayMode.Bar && _bar is not null;
@@ -426,12 +433,12 @@ public sealed partial class LyricsOverlayController
         if (_favoriteTimer is null)
         {
             _favoriteTimer = new DispatcherTimer(DispatcherPriority.Background, _dispatcher) { Interval = FavoriteRefresh };
-            _favoriteTimer.Tick += (_, _) =>
+            _favoriteTimer.Tick += ErrorNet.Steady(() =>
             {
                 // 条藏着（关了显示、暂停自动隐藏）或者没在放歌时不读：那时读来也没人看，
                 // 每一次都是让 Apple Music 在它自己的 UI 线程上把整个窗口画一遍。
                 if (_bar is { IsVisible: true } && !_smtc.CurrentTrack.IsEmpty) RequestFavoriteRead(0);
-            };
+            });
         }
 
         _favoriteTimer.Start();
@@ -526,6 +533,9 @@ public sealed partial class LyricsOverlayController
     ///
     /// 只在用户打开了离线歌词时写 —— 那个开关的说明文字里写明了"会把听过的歌词原文
     /// 存到本机"，是用户对这件事唯一的知情来源，所以开关必须真的管住写入。
+    ///
+    /// **歌名与歌词站稳了才写**（<see cref="TrackLyricPairing"/>）：两边换歌有先后，原来每一拍都写，
+    /// 换歌那一瞬就把一首歌的词存到了另一首名下。
     /// </summary>
     private void ArchiveSnapshot(LyricSnapshot snapshot)
     {
@@ -536,55 +546,62 @@ public sealed partial class LyricsOverlayController
         if (fingerprint.Length == 0) return;
 
         var track = _smtc.CurrentTrack;
-        if (track.IsEmpty) return;
+        if (track.IsEmpty || !_pairSettled) return;
 
+        var pair = TrackLyricPairing.KeyFor(track, fingerprint);
         var durationMs = (long)_smtc.Duration.TotalMilliseconds;
 
         // 已经归档过的只需要更新"最近一次被实时确认过"——那是离线挑档案时唯一基于观测的判据。
         // 例外：当时时长还没到手（存成了 0），现在到手了，补写一次把版本判据找回来。
-        if (_archived.TryGetValue(fingerprint, out var archivedDuration))
+        var patching = _archived.TryGetValue(pair, out var archivedDuration);
+        if (patching && (archivedDuration > 0 || durationMs <= 0))
         {
-            if (archivedDuration > 0 || durationMs <= 0)
-            {
-                TouchArchiveThrottled(fingerprint);
-                return;
-            }
-
-            Log.Write($"[歌词条] 补写档案时长 指纹={Short(fingerprint)} 时长={durationMs / 1000}s");
+            TouchArchiveThrottled(track, fingerprint, pair);
+            return;
         }
 
-        _archived[fingerprint] = durationMs;
-        TryCache(
-            () => _cache.PutArchive(LyricArchive.FromSnapshot(snapshot, track, durationMs)),
-            "归档原文");
+        var now = DateTimeOffset.UtcNow;
+        if (now < _archiveRetryAt) return;
+        if (patching) Log.Write($"[歌词条] 补写档案时长 指纹={Short(fingerprint)} 时长={durationMs / 1000}s");
+
+        // 写成了才记进去重表：原来先记，库忙那一下没写成的歌，这次运行里再听多少遍都不会存。
+        if (!_store.Write("归档原文", cache => cache.PutArchive(LyricArchive.FromSnapshot(snapshot, track, durationMs))))
+        {
+            _archiveRetryAt = now + TouchThrottle;
+            return;
+        }
+
+        _archived[pair] = durationMs;
 
         // PutArchive 自己就把 last_live_at 写成了当下（FromSnapshot 取的是 UtcNow），
         // 节流表跟着对齐，免得下一拍再白写一次 UPDATE。
-        MarkTouched(fingerprint);
+        MarkTouched(pair);
 
         Log.Write($"[歌词条] 已归档 指纹={Short(fingerprint)} 行数={snapshot.Lines.Count} " +
                   $"时长={_smtc.Duration.TotalSeconds:F0}s");
     }
 
     /// <summary>
-    /// 刷新「最近一次被实时确认过」，但同一份指纹至少隔 <see cref="TouchThrottle"/> 才真写一次。
+    /// 刷新「最近一次被实时确认过」，但同一对（曲目, 指纹）至少隔 <see cref="TouchThrottle"/> 才真写一次。
     /// </summary>
-    private void TouchArchiveThrottled(string fingerprint)
+    private void TouchArchiveThrottled(TrackInfo track, string fingerprint, string pair)
     {
         var now = DateTimeOffset.UtcNow;
-        if (string.Equals(_touchedFingerprint, fingerprint, StringComparison.Ordinal)
+        if (string.Equals(_touchedPair, pair, StringComparison.Ordinal)
             && now - _touchedAt < TouchThrottle)
         {
             return;
         }
 
-        TryCache(() => _cache.TouchArchive(fingerprint), "刷新档案时间戳");
-        MarkTouched(fingerprint, now);
+        _store.Write(
+            "刷新档案时间戳",
+            cache => cache.TouchArchive(TrackIdentity.KeyFor(track.Title, track.Artist), fingerprint));
+        MarkTouched(pair, now);
     }
 
-    private void MarkTouched(string fingerprint, DateTimeOffset? at = null)
+    private void MarkTouched(string pair, DateTimeOffset? at = null)
     {
-        _touchedFingerprint = fingerprint;
+        _touchedPair = pair;
         _touchedAt = at ?? DateTimeOffset.UtcNow;
     }
 
@@ -594,7 +611,7 @@ public sealed partial class LyricsOverlayController
     /// </summary>
     private void ResetTouchThrottle()
     {
-        _touchedFingerprint = string.Empty;
+        _touchedPair = string.Empty;
         _touchedAt = default;
     }
 
@@ -612,8 +629,10 @@ public sealed partial class LyricsOverlayController
     ///
     /// 二是 <see cref="_archived"/> 这张进程级去重表，它只在这个进程的内存里。
     /// 不清它的话，本会话内再听同一首歌只会走到 <c>TouchArchive</c>
-    /// （<c>UPDATE … WHERE fingerprint=?</c> 匹配 0 行，什么也没发生），归档再也回不来：
+    /// （<c>UPDATE … WHERE track_key=? AND fingerprint=?</c> 匹配 0 行，什么也没发生），归档再也回不来：
     /// 用户听完整整一首歌回设置页仍然是"已存档 0 首"，只能重启程序。
+    ///
+    /// **这里不走 <see cref="_store"/>，出错照样抛**：设置窗口要靠它告诉用户「没清掉」，吞掉就等于骗他删干净了。
     /// </summary>
     public int ClearArchives()
     {
@@ -644,19 +663,6 @@ public sealed partial class LyricsOverlayController
         if (IsBarMode) PresentBarOffline();
 
         return removed;
-    }
-
-    private static void TryCache(Action action, string what)
-    {
-        try
-        {
-            action();
-        }
-        catch (Exception ex)
-        {
-            // 档案是纯附加功能，写不进去不该影响任何主流程。
-            Log.WriteDeduped("[歌词条]", $"{what}失败：{ex.GetType().Name}");
-        }
     }
 
     // ==================== 出帧 ====================
@@ -1058,14 +1064,13 @@ public sealed partial class LyricsOverlayController
     {
         // 与实时路径共用同一套缓存键：引擎 / 语言 / 模型 一变，档案里的译文自然失效，
         // 这是对的 —— 用户换了模型就该看到新模型的译文。
-        BuildTranslator(out var translator);
+        var stamp = BuildTranslator(out var translator);
         if (translator is null) return new TranslationResultLookup(null);
 
         // 只为了拿引擎名与模型名建的，用完就放掉（在线服务的会带一个 HttpClient）。
         using var _ = translator;
 
-        var cached = _cache.Get(
-            fingerprint, translator.Name, _settings.TargetLanguage, CacheModelKey(translator), source);
+        var cached = _store.Read("读档案译文", cache => stamp.Load(cache, fingerprint, source), null);
 
         return new TranslationResultLookup(cached?.Lines);
     }
@@ -1201,8 +1206,8 @@ public sealed partial class LyricsOverlayController
     {
         SyncLoopback(_smtc.IsPlaying);
 
-        // 纯附加功能，而这里是看门狗的 DispatcherTimer.Tick —— 整个程序没有未处理异常的兜底，
-        // 从这里抛出去就是整个 LyricGloss 没了（两小时以上的曲目收尾时就这么抛过，见 TrackFeatureRecorder.TooLong）。
+        // 纯附加功能，而这里是看门狗的 DispatcherTimer.Tick —— 抛出去的话每 500ms 一次，
+        // 几秒之内就会被全局兜底（UnhandledErrorPolicy）当成「反复出错」收尾退出（两小时以上的曲目收尾时就这么抛过，见 TrackFeatureRecorder.TooLong）。
         try
         {
             _recorder.Poll();
@@ -1240,18 +1245,22 @@ public sealed partial class LyricsOverlayController
         try
         {
             var clock = Stopwatch.StartNew();
-            AudioFeatureSave save;
+            AudioFeatureSave? save;
             lock (_featureWriteGate)
             {
                 // 清空档案 / 缓存之后才到的：不写回去。
                 if (Interlocked.Read(ref _featureGeneration) != generation) return;
 
-                save = AudioFeatureStore.Save(
-                    _cache, listen.TrackKey, listen.DurationMs, listen.Features,
-                    TrackFeatureRecorder.HeadTrimMs, TrackFeatureRecorder.TailTrimMs, DateTimeOffset.UtcNow);
+                save = _store.Read<AudioFeatureSave?>(
+                    "存和声轮廓",
+                    cache => AudioFeatureStore.Save(
+                        cache, listen.TrackKey, listen.DurationMs, listen.Features,
+                        TrackFeatureRecorder.HeadTrimMs, TrackFeatureRecorder.TailTrimMs, DateTimeOffset.UtcNow),
+                    null, wait: true);
             }
 
             clock.Stop();
+            if (save is null) return;
             if (save.Skipped.Length > 0)
             {
                 Log.Write($"[副歌] 和声轮廓 这一遍不存：{save.Skipped}");
@@ -1286,16 +1295,21 @@ public sealed partial class LyricsOverlayController
     /// <summary>
     /// 音频补认要的材料（后台线程上调）：档案认出这份歌词是哪首歌 → 那首歌的和声轮廓 → 这份歌词的时间轴。
     /// </summary>
-    private (FusionMaterial? Material, string Why) LoadFusionMaterial(string fingerprint, int lineCount)
+    private (FusionMaterial? Material, string Why) LoadFusionMaterial(string fingerprint, int lineCount) =>
+        _store.Read<(FusionMaterial?, string)>(
+            "读和声轮廓", cache => LoadFusionMaterial(cache, fingerprint, lineCount), (null, "缓存库读不出来"), wait: true);
+
+    private static (FusionMaterial? Material, string Why) LoadFusionMaterial(
+        TranslationCache cache, string fingerprint, int lineCount)
     {
-        var tracks = _cache.FindArchiveTracks(fingerprint);
+        var tracks = cache.FindArchiveTracks(fingerprint);
         if (tracks.Count == 0) return (null, "没有档案，认不出是哪首");
 
         AudioFeatureRow? row = null;
         foreach (var (trackKey, durationMs) in tracks)
         {
             if (durationMs <= 0) continue;
-            var found = _cache.GetAudioFeatures(trackKey, durationMs);
+            var found = cache.GetAudioFeatures(trackKey, durationMs);
             if (found?.Features is null) continue;
             row = found;
             break;
@@ -1303,7 +1317,7 @@ public sealed partial class LyricsOverlayController
 
         if (row?.Features is null) return (null, "还没有完整听过一遍的和声轮廓");
 
-        var offsets = _cache.GetTimeline(fingerprint);
+        var offsets = cache.GetTimeline(fingerprint);
         if (offsets is null || offsets.Count != lineCount) return (null, "没有时间轴");
 
         return (new FusionMaterial(row.Features, row.UpdatedAtMs, offsets, row.DurationMs), string.Empty);

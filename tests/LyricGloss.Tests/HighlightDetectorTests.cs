@@ -106,6 +106,56 @@ public class HighlightDetectorTests
         Assert.Equal(1, verdict.Chosen);
     }
 
+    /// <summary>
+    /// 右下角浮着的「歌词选项」按钮和当前行一样黑（2026-12-24 实测 208 对 210）。它压着的那一行量出来跟当前行一样深，
+    /// 换句那一瞬新的一句还没变黑，歌词条就闪出那一行 —— 总是「正在唱的 + 8」左右。抠掉按钮之后那一行只剩自己的灰字。
+    /// </summary>
+    [Fact]
+    public void 压在歌词上的按钮不算那一行的墨()
+    {
+        // 窗口不在屏幕原点：按钮和行都是屏幕坐标，换算漏了窗口左上角就抠错地方。
+        const int left = 700, top = 300;
+        var button = new WpfRect(left + 265, top + 165, 58, 35);
+        using var bitmap = new DrawingBitmap(360, 260, PixelFormat.Format32bppArgb);
+        using (var g = DrawingGraphics.FromImage(bitmap))
+        {
+            g.Clear(LightBackground);
+            for (var i = 0; i < 4; i++) DrawLine(g, 10, 20 + (i * 50), 15, LightDim);
+            using var black = new DrawingSolidBrush(LightCurrent);
+            g.FillRectangle(black, 270, 170, 48, 25);
+        }
+
+        var lines = Enumerable.Range(0, 4)
+            .Select(i => new LyricLine(i, "x", new WpfRect(left + 10, top + 20 + (i * 50), LineWidth, LineHeight), false)).ToArray();
+        var snapshot = new LyricSnapshot(lines, new WpfRect(left, top, 360, 260), DateTimeOffset.UnixEpoch);
+        var window = new Win32.RECT { Left = left, Top = top, Right = left + bitmap.Width, Bottom = top + bitmap.Height };
+
+        using var detector = new HighlightDetector();
+        Assert.Equal(3, detector.Analyze(bitmap, window, snapshot, hoveredIndex: -1)); // 对照：不抠就判成按钮压着的第 3 行
+        Assert.Equal(-1, detector.Analyze(bitmap, window, snapshot, hoveredIndex: -1, LyricOverlays.Pick(snapshot.PanelRect, [button])));
+    }
+
+    /// <summary>抠哪几块：压在歌词面板上的小按钮。面板外面的、铺满整面的透明层、屏幕外的都不算（抠掉整面就什么都量不到了）。</summary>
+    [Fact]
+    public void 只抠压在面板上的小按钮()
+    {
+        var panel = new WpfRect(748, 317, 358, 601);
+        var button = new WpfRect(1036, 871, 58, 35);
+
+        var picked = LyricOverlays.Pick(panel,
+        [
+            button,
+            new WpfRect(100, 871, 58, 35),
+            new WpfRect(748, 317, 358, 601),
+            WpfRect.Empty,
+            new WpfRect(800, 400, double.PositiveInfinity, 20),
+        ]);
+
+        var only = Assert.Single(picked);
+        Assert.True(only.Contains(button) && only.Width > button.Width && only.Width < button.Width + 10, $"{only}");
+        Assert.Empty(LyricOverlays.Pick(WpfRect.Empty, [button]));
+    }
+
     [Fact]
     public void 所有行一样淡时判不出()
     {
